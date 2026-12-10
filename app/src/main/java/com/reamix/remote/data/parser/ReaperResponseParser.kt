@@ -1,0 +1,739 @@
+package com.reamix.remote.data.parser
+
+import com.reamix.remote.data.model.AudioInputChannel
+import com.reamix.remote.data.model.AudioMath
+import com.reamix.remote.data.model.BridgeCmdResult
+import com.reamix.remote.data.model.BridgeState
+import com.reamix.remote.data.model.EqFilterType
+import com.reamix.remote.data.model.FxParamAck
+import com.reamix.remote.data.model.FxParameter
+import com.reamix.remote.data.model.FxPluginInfo
+import com.reamix.remote.data.model.InputsSnapshot
+import com.reamix.remote.data.model.MarkersRegionsSnapshot
+import com.reamix.remote.data.model.MidiInputDevice
+import com.reamix.remote.data.model.PlayState
+import com.reamix.remote.data.model.ReaEqBandAck
+import com.reamix.remote.data.model.ReaEqBandConfig
+import com.reamix.remote.data.model.ReaEqBandDetail
+import com.reamix.remote.data.model.ReaEqInfo
+import com.reamix.remote.data.model.ReaperMarker
+import com.reamix.remote.data.model.ReaperPollSnapshot
+import com.reamix.remote.data.model.ReaperRegion
+import com.reamix.remote.data.model.ReaperTrack
+import com.reamix.remote.data.model.TimelineData
+import com.reamix.remote.data.model.TimelineMediaItem
+import com.reamix.remote.data.model.TimelineTrackLane
+import com.reamix.remote.data.model.TrackFlags
+import com.reamix.remote.data.model.TrackFxItem
+import com.reamix.remote.data.model.TrackSend
+import com.reamix.remote.data.model.TransportState
+
+/**
+ * Defensive parser for REAPER's built-in WebRC tab-separated text responses,
+ * including TRACK, TRANSPORT, SEND, MARKER_LIST, REGION_LIST, and EXTSTATE payloads.
+ */
+object ReaperResponseParser {
+
+    /**
+     * Parses the combined response from `/_/NTRACK;TRACK;TRANSPORT` (and optional `CMDSTATE`).
+     */
+    fun parsePollResponse(body: String): ReaperPollSnapshot {
+        if (body.isBlank()) return ReaperPollSnapshot()
+
+        var trackCount: Int? = null
+        val tracks = mutableListOf<ReaperTrack>()
+        var transport: TransportState? = null
+        var metronomeState: Boolean? = null
+
+        body.lineSequence().forEach { rawLine ->
+            val line = rawLine.trimEnd('\r')
+            if (line.isBlank()) return@forEach
+
+            val fields = line.split('\t')
+            when (fields.firstOrNull()?.uppercase()) {
+                "NTRACK" -> {
+                    trackCount = fields.getOrNull(1)?.trim()?.toIntOrNull()
+                }
+                "TRACK" -> {
+                    parseTrackFields(fields)?.let { tracks.add(it) }
+                }
+                "TRANSPORT" -> {
+                    parseTransportFields(fields)?.let { transport = it }
+                }
+                "CMDSTATE" -> {
+                    val cmdId = fields.getOrNull(1)?.trim()?.toIntOrNull()
+                    val stateVal = fields.getOrNull(2)?.trim()?.toIntOrNull()
+                    if (cmdId == 40364 && stateVal != null) {
+                        metronomeState = stateVal != 0
+                    }
+                }
+            }
+        }
+
+        val finalTransport = if (transport != null && metronomeState != null) {
+            transport!!.copy(isMetronomeEnabled = metronomeState!!)
+        } else {
+            transport
+        }
+
+        return ReaperPollSnapshot(
+            trackCount = trackCount,
+            tracks = tracks,
+            transport = finalTransport,
+            metronomeState = metronomeState
+        )
+    }
+
+    /**
+     * Parses a single `TRACK\t...` line.
+     */
+    fun parseTrackLine(line: String): ReaperTrack? {
+        val fields = line.trimEnd('\r').split('\t')
+        if (fields.firstOrNull()?.equals("TRACK", ignoreCase = true) != true) return null
+        return parseTrackFields(fields)
+    }
+
+    private fun parseTrackFields(fields: List<String>): ReaperTrack? {
+        val index = fields.getOrNull(1)?.trim()?.toIntOrNull() ?: return null
+        if (index < 0) return null
+
+        val rawName = fields.getOrNull(2)?.trim().orEmpty()
+        val displayName = when {
+            index == 0 -> if (rawName.isEmpty() || rawName.equals("MASTER", ignoreCase = true)) "MASTER" else rawName
+            rawName.isEmpty() -> "Track $index"
+            else -> rawName
+        }
+
+        val flagsRaw = fields.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
+        val volume = fields.getOrNull(4)?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() && it >= 0f } ?: 1.0f
+        val pan = fields.getOrNull(5)?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0.0f
+        val meterPeak = fields.getOrNull(6)?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() } ?: -1500f
+        val meterPos = fields.getOrNull(7)?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() } ?: -1500f
+        val sendCount = fields.getOrNull(10)?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val colorArgb = parseTrackColor(fields.getOrNull(13))
+
+        return ReaperTrack(
+            index = index,
+            name = displayName,
+            flags = TrackFlags.fromBitmask(flagsRaw),
+            volume = volume,
+            pan = pan,
+            meterPeakTenthsDb = meterPeak,
+            meterPosTenthsDb = meterPos,
+            sendCount = sendCount,
+            colorArgb = colorArgb
+        )
+    }
+
+    /**
+     * Parses a single `TRANSPORT\t...` line.
+     *
+     * Expected indices:
+     * - [1] playstate (0 = Stopped, 1 = Playing, 2 = Paused, 5 = Recording, 6 = Record Paused)
+     * - [2] position_seconds (Double) — strictly used to compute MM:SS.mmm / HH:MM:SS.mmm
+     * - [3] repeat state (0 = off, 1 = on)
+     * - [4] position_string (ignored for wall-clock time because it follows REAPER ruler unit)
+     * - [5] position_string_beats (Bars.Beats readout)
+     */
+    fun parseTransportLine(line: String): TransportState? {
+        val fields = line.trimEnd('\r').split('\t')
+        if (fields.firstOrNull()?.equals("TRANSPORT", ignoreCase = true) != true) return null
+        return parseTransportFields(fields)
+    }
+
+    private fun parseTransportFields(fields: List<String>): TransportState? {
+        if (fields.size < 2) return null
+        val playStateCode = fields.getOrNull(1)?.trim()?.toIntOrNull() ?: return null
+        val positionSeconds = fields.getOrNull(2)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+        val repeatEnabled = (fields.getOrNull(3)?.trim()?.toIntOrNull() ?: 0) != 0
+        // Always compute wall-clock Time strictly from field [2] (positionSeconds), never field [4]
+        val formattedTime = AudioMath.formatTransportTime(positionSeconds)
+        val formattedBarsBeats = fields.getOrNull(5)?.trim().orEmpty().ifEmpty { "1.1.00" }
+
+        return TransportState(
+            playState = PlayState.fromCode(playStateCode),
+            positionSeconds = positionSeconds,
+            isRepeatEnabled = repeatEnabled,
+            formattedTime = formattedTime,
+            formattedBarsBeats = formattedBarsBeats
+        )
+    }
+
+    /**
+     * Parses one or more `SEND\t<trackidx>\t<sendidx>\t<flags>\t<vol>\t<pan>\t<dest_track_idx>` lines
+     * returned by `/_/GET/TRACK/{index}/SEND/{sendIndex}`.
+     */
+    fun parseSendResponse(
+        body: String,
+        trackNamesByIndex: Map<Int, String> = emptyMap()
+    ): List<TrackSend> {
+        if (body.isBlank()) return emptyList()
+        val sends = mutableListOf<TrackSend>()
+
+        body.lineSequence().forEach { rawLine ->
+            val line = rawLine.trimEnd('\r')
+            if (line.isBlank()) return@forEach
+            val fields = line.split('\t')
+            if (fields.firstOrNull()?.equals("SEND", ignoreCase = true) != true) return@forEach
+
+            val trackIdx = fields.getOrNull(1)?.trim()?.toIntOrNull() ?: return@forEach
+            val sendIdx = fields.getOrNull(2)?.trim()?.toIntOrNull() ?: return@forEach
+            val flags = fields.getOrNull(3)?.trim()?.toIntOrNull() ?: 0
+            val volume = fields.getOrNull(4)?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() && it >= 0f } ?: 1.0f
+            val pan = fields.getOrNull(5)?.trim()?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(-1f, 1f) ?: 0.0f
+            val destIdx = fields.getOrNull(6)?.trim()?.toIntOrNull() ?: -1
+
+            val destName = when {
+                destIdx < 0 -> "Hardware Out"
+                destIdx == 0 -> "MASTER"
+                else -> trackNamesByIndex[destIdx] ?: "Track $destIdx"
+            }
+
+            sends.add(
+                TrackSend(
+                    trackIndex = trackIdx,
+                    sendIndex = sendIdx,
+                    flags = flags,
+                    volume = volume,
+                    pan = pan,
+                    destTrackIndex = destIdx,
+                    destTrackName = destName
+                )
+            )
+        }
+
+        return sends.sortedBy { it.sendIndex }
+    }
+
+    /**
+     * Parses `/_/MARKER;REGION` responses containing `MARKER_LIST`..`MARKER_LIST_END`
+     * and `REGION_LIST`..`REGION_LIST_END` blocks:
+     * - `MARKER\t<name>\t<id>\t<positionSeconds>[\t<color>]`
+     * - `REGION\t<name>\t<id>\t<startSeconds>\t<endSeconds>[\t<color>]`
+     */
+    fun parseMarkersAndRegions(body: String): MarkersRegionsSnapshot {
+        if (body.isBlank()) return MarkersRegionsSnapshot()
+
+        val markers = mutableListOf<ReaperMarker>()
+        val regions = mutableListOf<ReaperRegion>()
+
+        body.lineSequence().forEach { rawLine ->
+            val line = rawLine.trimEnd('\r')
+            if (line.isBlank()) return@forEach
+            val fields = line.split('\t')
+            when (fields.firstOrNull()?.uppercase()) {
+                "MARKER" -> {
+                    val rawName = fields.getOrNull(1)?.trim().orEmpty()
+                    val id = fields.getOrNull(2)?.trim()?.toIntOrNull() ?: return@forEach
+                    val pos = fields.getOrNull(3)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@forEach
+                    val colorArgb = parseTrackColor(fields.getOrNull(4))
+                    val displayName = rawName.ifEmpty { "Marker #$id" }
+                    markers.add(
+                        ReaperMarker(
+                            id = id,
+                            name = displayName,
+                            positionSeconds = pos.coerceAtLeast(0.0),
+                            colorArgb = colorArgb
+                        )
+                    )
+                }
+                "REGION" -> {
+                    val rawName = fields.getOrNull(1)?.trim().orEmpty()
+                    val id = fields.getOrNull(2)?.trim()?.toIntOrNull() ?: return@forEach
+                    val start = fields.getOrNull(3)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@forEach
+                    val end = fields.getOrNull(4)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@forEach
+                    val colorArgb = parseTrackColor(fields.getOrNull(5))
+                    val displayName = rawName.ifEmpty { "Region #$id" }
+                    val safeStart = start.coerceAtLeast(0.0)
+                    val safeEnd = end.coerceAtLeast(safeStart)
+                    regions.add(
+                        ReaperRegion(
+                            id = id,
+                            name = displayName,
+                            startSeconds = safeStart,
+                            endSeconds = safeEnd,
+                            colorArgb = colorArgb
+                        )
+                    )
+                }
+            }
+        }
+
+        return MarkersRegionsSnapshot(
+            markers = markers.sortedBy { it.positionSeconds },
+            regions = regions.sortedBy { it.startSeconds }
+        )
+    }
+
+    /**
+     * Extracts the value field from a REAPER WebRC `EXTSTATE\t<section>\t<key>\t<value>` response.
+     */
+    fun parseExtStateValue(body: String, section: String, key: String): String? {
+        if (body.isBlank()) return null
+        body.lineSequence().forEach { rawLine ->
+            val line = rawLine.trimEnd('\r')
+            if (line.isBlank()) return@forEach
+            val fields = line.split('\t')
+            if (fields.size >= 4 &&
+                fields[0].equals("EXTSTATE", ignoreCase = true) &&
+                fields[1].equals(section, ignoreCase = true) &&
+                fields[2].equals(key, ignoreCase = true)
+            ) {
+                return fields.drop(3).joinToString("\t")
+            }
+        }
+        return null
+    }
+
+    /**
+     * Parses `EXTSTATE\tReaMix\tstate\t...` in either:
+     * - JSON format (v2.3+): `{"status":"online","v":"2.3","bpm":120.00,"ts_num":4,"ts_den":4,"hb":123456}`
+     * - Legacy semicolon format: `status=online;bpm=120.00;ts_num=4;ts_den=4;hb=123456`
+     */
+    fun parseBridgeState(body: String): BridgeState {
+        val rawValue = parseExtStateValue(body, "ReaMix", "state")?.trim() ?: return BridgeState(isOnline = false)
+        if (rawValue.isEmpty()) return BridgeState(isOnline = false)
+
+        if (rawValue.startsWith("{")) {
+            val root = SimpleJsonParser.parseObject(rawValue) ?: return BridgeState(isOnline = false)
+            val isOnline = (root["status"] as? String).equals("online", ignoreCase = true)
+            val version = (root["v"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val bpm = (root["bpm"] as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+            val tsNum = (root["ts_num"] as? Number)?.toInt()?.takeIf { it > 0 }
+            val tsDen = (root["ts_den"] as? Number)?.toInt()?.takeIf { it > 0 }
+            val hb = (root["hb"] as? Number)?.toLong()
+            return BridgeState(
+                isOnline = isOnline,
+                version = version,
+                bpm = bpm,
+                timeSigNum = tsNum,
+                timeSigDen = tsDen,
+                heartbeat = hb
+            )
+        }
+
+        val pairs = mutableMapOf<String, String>()
+        rawValue.split(';').forEach { entry ->
+            val eqIdx = entry.indexOf('=')
+            if (eqIdx > 0) {
+                val k = entry.substring(0, eqIdx).trim().lowercase()
+                val v = entry.substring(eqIdx + 1).trim()
+                pairs[k] = v
+            }
+        }
+
+        val isOnline = pairs["status"].equals("online", ignoreCase = true)
+        val version = pairs["v"]?.takeIf { it.isNotEmpty() }
+        val bpm = pairs["bpm"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+        val tsNum = pairs["ts_num"]?.toIntOrNull()?.takeIf { it > 0 }
+        val tsDen = pairs["ts_den"]?.toIntOrNull()?.takeIf { it > 0 }
+        val hb = pairs["hb"]?.toLongOrNull()
+
+        return BridgeState(
+            isOnline = isOnline,
+            version = version,
+            bpm = bpm,
+            timeSigNum = tsNum,
+            timeSigDen = tsDen,
+            heartbeat = hb
+        )
+    }
+
+    /**
+     * Parses `EXTSTATE\tReaMix\tfx_list\t<trackIndex>|<count>|<idx>~<0/1>~<name>;...`.
+     * Returns `Pair(trackIndex, List<TrackFxItem>)` or null if malformed/absent.
+     */
+    fun parseBridgeFxList(body: String): Pair<Int, List<TrackFxItem>>? {
+        val rawValue = parseExtStateValue(body, "ReaMix", "fx_list") ?: return null
+        if (rawValue.isBlank()) return null
+
+        val firstPipe = rawValue.indexOf('|')
+        if (firstPipe <= 0) return null
+        val secondPipe = rawValue.indexOf('|', firstPipe + 1)
+        if (secondPipe <= firstPipe) return null
+
+        val trackIdx = rawValue.substring(0, firstPipe).trim().toIntOrNull() ?: return null
+        val itemsStr = rawValue.substring(secondPipe + 1)
+        if (itemsStr.isBlank()) return trackIdx to emptyList()
+
+        val fxItems = mutableListOf<TrackFxItem>()
+        itemsStr.split(';').forEach { entry ->
+            if (entry.isBlank()) return@forEach
+            val parts = entry.split('~', limit = 3)
+            if (parts.size >= 3) {
+                val idx = parts[0].trim().toIntOrNull() ?: return@forEach
+                val enabled = parts[1].trim() != "0"
+                val name = parts[2].trim().ifEmpty { "FX #${idx + 1}" }
+                fxItems.add(TrackFxItem(index = idx, name = name, isEnabled = enabled))
+            }
+        }
+
+        return trackIdx to fxItems.sortedBy { it.index }
+    }
+
+    /**
+     * Parses REAPER's hex RGB color field (`0` or blank -> null).
+     * Handles formats like `ff5500`, `#ff5500`, `0xff5500`, and `1ff5500` (with REAPER custom flag bit).
+     */
+    fun parseTrackColor(raw: String?): Long? {
+        val cleaned = raw?.trim()
+            ?.removePrefix("#")
+            ?.removePrefix("0x")
+            ?.removePrefix("0X")
+            .orEmpty()
+        if (cleaned.isEmpty() || cleaned == "0") return null
+
+        val parsed = cleaned.toLongOrNull(16) ?: return null
+        if (parsed == 0L) return null
+        val rgb = parsed and 0x00FFFFFFL
+        return 0xFF000000L or rgb
+    }
+
+    /**
+     * Parses single-line JSON from `EXTSTATE\tReaMix\ttimeline_data\t<json>` (or raw JSON).
+     */
+    fun parseTimelineData(extStateBodyOrJson: String): TimelineData? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "timeline_data")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+        val len = ((root["len"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
+        val ls = ((root["ls"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
+        val le = ((root["le"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
+        val truncated = (root["tr"] as? Boolean) ?: false
+
+        val rawTracks = root["tracks"] as? List<*> ?: emptyList<Any?>()
+        val tracks = rawTracks.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val idx = (obj["i"] as? Number)?.toInt() ?: return@mapNotNull null
+            val name = (obj["n"] as? String)?.ifBlank { "Track $idx" } ?: "Track $idx"
+            val colorArgb = parseTrackColor(obj["c"] as? String)
+            val rawItems = obj["items"] as? List<*> ?: emptyList<Any?>()
+            val items = rawItems.mapNotNull { itemEntry ->
+                val iObj = itemEntry as? Map<*, *> ?: return@mapNotNull null
+                val pos = ((iObj["p"] as? Number)?.toDouble() ?: return@mapNotNull null).coerceAtLeast(0.0)
+                val dur = ((iObj["l"] as? Number)?.toDouble() ?: return@mapNotNull null).coerceAtLeast(0.0)
+                val muted = (iObj["m"] as? Boolean) ?: false
+                val itemColor = parseTrackColor(iObj["c"] as? String)
+                val itemName = (iObj["n"] as? String).orEmpty()
+                TimelineMediaItem(
+                    positionSeconds = pos,
+                    lengthSeconds = dur,
+                    isMuted = muted,
+                    colorArgb = itemColor,
+                    name = itemName
+                )
+            }
+            TimelineTrackLane(
+                trackIndex = idx,
+                name = name,
+                colorArgb = colorArgb,
+                items = items
+            )
+        }
+
+        return TimelineData(
+            timestampMs = ts,
+            projectLengthSeconds = len,
+            loopStartSeconds = ls,
+            loopEndSeconds = le,
+            isTruncated = truncated,
+            tracks = tracks
+        )
+    }
+
+    /**
+     * Parses single-line JSON from `EXTSTATE\tReaMix\tfx_info\t<json>` (or raw JSON).
+     */
+    fun parseFxPluginInfo(extStateBodyOrJson: String): FxPluginInfo? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "fx_info")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+        if (root.containsKey("error")) return null
+
+        val trackIdx = (root["ti"] as? Number)?.toInt() ?: return null
+        val fxIdx = (root["fi"] as? Number)?.toInt() ?: return null
+        val name = (root["n"] as? String)?.ifBlank { "FX #${fxIdx + 1}" } ?: "FX #${fxIdx + 1}"
+        val enabled = (root["en"] as? Boolean) ?: true
+        val preset = (root["pr"] as? String).orEmpty()
+        val totalParams = ((root["pc"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
+        val page = ((root["pg"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
+        val pageSize = ((root["ps"] as? Number)?.toInt() ?: 32).coerceAtLeast(1)
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+
+        val wetObj = root["wet"] as? Map<*, *>
+        val wetParam = wetObj?.let { parseFxParamMap(it) }
+
+        val rawParams = root["params"] as? List<*> ?: emptyList<Any?>()
+        val params = rawParams.mapNotNull { entry ->
+            (entry as? Map<*, *>)?.let { parseFxParamMap(it) }
+        }
+
+        val rawBands = root["bands"] as? List<*> ?: emptyList<Any?>()
+        val bands = rawBands.mapNotNull { entry ->
+            val bObj = entry as? Map<*, *> ?: return@mapNotNull null
+            val bIdx = (bObj["b"] as? Number)?.toInt() ?: return@mapNotNull null
+            val tName = bObj["tn"] as? String
+            val tCode = (bObj["t"] as? Number)?.toInt() ?: 8
+            val bEnabled = (bObj["e"] as? Boolean) ?: true
+            val resolvedType = EqFilterType.fromCanonicalName(tName) ?: EqFilterType.fromReaEqCode(tCode)
+            ReaEqBandConfig(
+                bandIndex = bIdx,
+                filterType = resolvedType,
+                isEnabled = bEnabled
+            )
+        }.sortedBy { it.bandIndex }
+
+        val reaEqObj = root["reaeq"] as? Map<*, *>
+        val reaEqInfo = reaEqObj?.let { parseReaEqInfoMap(it) }
+        val seqTag = (root["seq"] as? String)?.toLongOrNull()
+            ?: (root["seq"] as? Number)?.toLong() ?: 0L
+        val bridgeErr = (root["err"] as? String)?.takeIf { it.isNotBlank() }
+
+        return FxPluginInfo(
+            trackIndex = trackIdx,
+            fxIndex = fxIdx,
+            name = name,
+            isEnabled = enabled,
+            presetName = preset,
+            totalParamCount = totalParams,
+            page = page,
+            pageSize = pageSize,
+            parameters = params,
+            wetParam = wetParam,
+            reaEqBands = bands,
+            reaEqInfo = reaEqInfo,
+            timestampMs = ts,
+            seqTag = seqTag,
+            bridgeError = bridgeErr
+        )
+    }
+
+    private fun parseReaEqInfoMap(map: Map<*, *>): ReaEqInfo? {
+        val logScale = (map["logScale"] as? Boolean) ?: false
+        val rawList = map["bands"] as? List<*> ?: emptyList<Any?>()
+        val details = rawList.mapNotNull { entry ->
+            val b = entry as? Map<*, *> ?: return@mapNotNull null
+            val idx = (b["idx"] as? Number)?.toInt() ?: return@mapNotNull null
+            val typeName = b["typeName"] as? String
+            val typeCode = (b["type"] as? Number)?.toInt() ?: 8
+            val resolvedType = EqFilterType.fromCanonicalName(typeName) ?: EqFilterType.fromReaEqCode(typeCode)
+            val enabled = (b["enabled"] as? Boolean) ?: true
+            val freqP = (b["freqParam"] as? Number)?.toInt() ?: (idx * 3)
+            val gainP = (b["gainParam"] as? Number)?.toInt() ?: (idx * 3 + 1)
+            val bwP = (b["bwParam"] as? Number)?.toInt() ?: (idx * 3 + 2)
+            val freqHz = (b["freqHz"] as? Number)?.toDouble() ?: 1000.0
+            val gainMin = (b["gainMinRaw"] as? Number)?.toDouble() ?: 0.0
+            val gainMax = ((b["gainMaxRaw"] as? Number)?.toDouble() ?: 4.0).coerceAtLeast(1.0)
+            val gainRaw = (b["gainRaw"] as? Number)?.toDouble()
+            val gainDb = (b["gainDb"] as? Number)?.toDouble()
+                ?: gainRaw?.let { com.reamix.remote.data.model.EqMath.reaEqRawLinearToGainDb(it) }
+                ?: 0.0
+            val resolvedGainRaw = gainRaw ?: com.reamix.remote.data.model.EqMath.gainDbToReaEqRawLinear(gainDb, gainMin, gainMax)
+            val gainMinDb = (b["gainMinDb"] as? Number)?.toDouble() ?: -90.0
+            val gainMaxDb = ((b["gainMaxDb"] as? Number)?.toDouble()
+                ?: com.reamix.remote.data.model.EqMath.reaEqRawLinearToGainDb(gainMax)).coerceAtLeast(12.04)
+            val bwOct = (b["bwOct"] as? Number)?.toDouble() ?: 1.0
+            val freqNorm = ((b["freqNorm"] as? Number)?.toFloat() ?: 0.5f).coerceIn(0f, 1f)
+            val gainNorm = ((b["gainNorm"] as? Number)?.toFloat() ?: 0.25f).coerceIn(0f, 1f)
+            val bwNorm = ((b["bwNorm"] as? Number)?.toFloat() ?: 0.25f).coerceIn(0f, 1f)
+
+            ReaEqBandDetail(
+                bandIndex = idx,
+                filterType = resolvedType,
+                isEnabled = enabled,
+                freqParamIndex = freqP,
+                gainParamIndex = gainP,
+                bwParamIndex = bwP,
+                freqHz = freqHz,
+                gainDb = gainDb,
+                bwOct = bwOct,
+                freqNorm = freqNorm,
+                gainNorm = gainNorm,
+                bwNorm = bwNorm,
+                gainRaw = resolvedGainRaw,
+                gainMinDb = gainMinDb,
+                gainMaxDb = gainMaxDb,
+                gainMinRaw = gainMin,
+                gainMaxRaw = gainMax
+            )
+        }.sortedBy { it.bandIndex }
+
+        val bandCount = ((map["bandCount"] as? Number)?.toInt() ?: details.size).coerceAtLeast(details.size)
+        return ReaEqInfo(
+            bandCount = bandCount,
+            logScale = logScale,
+            bands = details
+        )
+    }
+
+    private fun parseFxParamMap(map: Map<*, *>): FxParameter? {
+        val idx = (map["i"] as? Number)?.toInt() ?: return null
+        val name = (map["n"] as? String)?.ifBlank { "Param ${idx + 1}" } ?: "Param ${idx + 1}"
+        val norm = ((map["v"] as? Number)?.toFloat() ?: 0f).coerceIn(0f, 1f)
+        val formatted = (map["f"] as? String).orEmpty()
+        return FxParameter(
+            index = idx,
+            name = name,
+            normalizedValue = norm,
+            formattedValue = formatted
+        )
+    }
+
+    /**
+     * Parses single-line JSON from `EXTSTATE\tReaMix\tfx_param_ack\t<json>` (or raw JSON).
+     */
+    fun parseFxParamAck(extStateBodyOrJson: String): FxParamAck? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "fx_param_ack")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val trackIdx = (root["ti"] as? Number)?.toInt() ?: return null
+        val fxIdx = (root["fi"] as? Number)?.toInt() ?: return null
+        val paramIdx = (root["pi"] as? Number)?.toInt() ?: return null
+        val norm = ((root["v"] as? Number)?.toFloat() ?: 0f).coerceIn(0f, 1f)
+        val fmt = (root["f"] as? String).orEmpty()
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+        val seq = (root["seq"] as? String)?.toLongOrNull()
+            ?: (root["seq"] as? Number)?.toLong() ?: 0L
+
+        return FxParamAck(
+            trackIndex = trackIdx,
+            fxIndex = fxIdx,
+            paramIndex = paramIdx,
+            normalizedValue = norm,
+            formattedValue = fmt,
+            timestampMs = ts,
+            seqTag = seq
+        )
+    }
+
+    /**
+     * Parses single-line JSON acknowledgment returned by `SET_REAEQ_BAND`.
+     */
+    fun parseReaEqBandAck(extStateBodyOrJson: String): ReaEqBandAck? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "fx_param_ack")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val trackIdx = (root["ti"] as? Number)?.toInt() ?: return null
+        val fxIdx = (root["fi"] as? Number)?.toInt() ?: return null
+        val bandIdx = (root["bi"] as? Number)?.toInt() ?: return null
+        val freqHz = (root["freqHz"] as? Number)?.toDouble() ?: return null
+        val gainDb = (root["gainDb"] as? Number)?.toDouble() ?: 0.0
+        val bwOct = (root["bwOct"] as? Number)?.toDouble() ?: 1.0
+        val ff = (root["ff"] as? String).orEmpty()
+        val gf = (root["gf"] as? String).orEmpty()
+        val bf = (root["bf"] as? String).orEmpty()
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+        val seq = (root["seq"] as? String)?.toLongOrNull()
+            ?: (root["seq"] as? Number)?.toLong() ?: 0L
+
+        val gainRaw = (root["gainRaw"] as? Number)?.toDouble()
+            ?: com.reamix.remote.data.model.EqMath.gainDbToReaEqRawLinear(gainDb)
+
+        return ReaEqBandAck(
+            trackIndex = trackIdx,
+            fxIndex = fxIdx,
+            bandIndex = bandIdx,
+            freqHz = freqHz,
+            gainDb = gainDb,
+            bwOct = bwOct,
+            freqFormatted = ff,
+            gainFormatted = gf,
+            bwFormatted = bf,
+            timestampMs = ts,
+            seqTag = seq,
+            gainRaw = gainRaw
+        )
+    }
+
+    /**
+     * Parses single-line JSON command result from `EXTSTATE\tReaMix\tcmd_result\t<json>`.
+     */
+    fun parseBridgeCmdResult(extStateBodyOrJson: String): BridgeCmdResult? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "cmd_result")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val seq = (root["seq"] as? String)?.toLongOrNull()
+            ?: (root["seq"] as? Number)?.toLong() ?: 0L
+        val ok = (root["ok"] as? Boolean) ?: false
+        val err = (root["err"] as? String).orEmpty()
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+
+        return BridgeCmdResult(
+            seqTag = seq,
+            ok = ok,
+            errorMessage = err,
+            timestampMs = ts
+        )
+    }
+
+    /**
+     * Parses single-line JSON from `EXTSTATE\tReaMix\tinputs_data\t<json>` (or raw JSON)
+     * exported by `GET_INPUTS` / `SET_TRACK_INPUT`.
+     */
+    fun parseInputsData(extStateBodyOrJson: String): InputsSnapshot? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "inputs_data")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+        val seq = (root["seq"] as? String)?.toLongOrNull()
+            ?: (root["seq"] as? Number)?.toLong() ?: 0L
+
+        val rawAudio = root["audio"] as? List<*> ?: emptyList<Any?>()
+        val audioInputs = rawAudio.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val idx = (obj["i"] as? Number)?.toInt() ?: return@mapNotNull null
+            if (idx < 0) return@mapNotNull null
+            val name = (obj["n"] as? String)?.ifBlank { "Input ${idx + 1}" } ?: "Input ${idx + 1}"
+            AudioInputChannel(index = idx, name = name)
+        }.sortedBy { it.index }
+
+        val rawMidi = root["midi"] as? List<*> ?: emptyList<Any?>()
+        val midiInputs = rawMidi.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val devId = (obj["id"] as? Number)?.toInt() ?: return@mapNotNull null
+            if (devId < 0) return@mapNotNull null
+            val name = (obj["n"] as? String)?.trim().orEmpty()
+            if (name.isEmpty()) return@mapNotNull null
+            MidiInputDevice(deviceId = devId, name = name)
+        }.sortedBy { it.deviceId }
+
+        val trackMap = linkedMapOf<Int, Int>()
+        when (val rawTracks = root["tracks"]) {
+            is Map<*, *> -> {
+                rawTracks.forEach { (k, v) ->
+                    val tIdx = k?.toString()?.toIntOrNull() ?: return@forEach
+                    val bitmask = (v as? Number)?.toInt() ?: return@forEach
+                    trackMap[tIdx] = bitmask
+                }
+            }
+            is List<*> -> {
+                rawTracks.forEach { entry ->
+                    val obj = entry as? Map<*, *> ?: return@forEach
+                    val tIdx = (obj["t"] as? Number)?.toInt() ?: return@forEach
+                    val bitmask = (obj["v"] as? Number)?.toInt() ?: return@forEach
+                    trackMap[tIdx] = bitmask
+                }
+            }
+        }
+
+        return InputsSnapshot(
+            timestampMs = ts,
+            seqTag = seq,
+            audioInputs = audioInputs,
+            midiInputs = midiInputs,
+            trackInputsByIndex = trackMap
+        )
+    }
+}

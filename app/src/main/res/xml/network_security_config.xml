@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cockos REAPER's built-in Web Control Interface (WebRC) uses plain HTTP over the
+  user's local Wi-Fi network (e.g. http://192.168.x.x:8080) and over ADB USB reverse
+  loopback (http://127.0.0.1:8080). Cleartext HTTP is permitted strictly for these
+  local studio network / loopback connections. ReaMix Remote does not transmit user
+  data to external cloud servers.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

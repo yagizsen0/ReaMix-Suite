@@ -1,0 +1,1168 @@
+package com.reamix.remote.ui.timeline
+
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.reamix.remote.data.model.ReaperMarker
+import com.reamix.remote.data.model.ReaperRegion
+import com.reamix.remote.data.model.ReaperTrack
+import com.reamix.remote.data.model.TimelineMediaItem
+import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.viewmodel.MixerUiState
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+
+private const val MIN_PX_PER_SEC = 6f
+private const val MAX_PX_PER_SEC = 240f
+private const val DEFAULT_PX_PER_SEC = 26f
+private val LANE_HEIGHT_DP = 56.dp
+private val RULER_HEIGHT_DP = 56.dp
+private val HEADER_WIDTH_DP = 122.dp
+
+/**
+ * Interactive Arrangement Timeline Workspace:
+ * - Top timeline toolbar (Loop In, Loop Out, Clear Loop, Repeat, Zoom +/-, Fit Project, Follow Playhead, Refresh)
+ * - Sticky left track header column (synced vertical scroll with lanes) with M / S toggles
+ * - Interactive Top Ruler with wall-clock MM:SS ticks, subtle beat grid, Markers & Regions,
+ *   draggable Loop Start/End handles, and tap/drag playhead scrubbing
+ * - Pinch-to-zoom & horizontally scrollable arrangement canvas showing Track Media Items / Clips
+ */
+@Composable
+fun TimelineScreen(
+    uiState: MixerUiState,
+    onScrubStart: () -> Unit,
+    onScrubMove: (Double) -> Unit,
+    onScrubEnd: (Double) -> Unit,
+    onLoopDragStart: () -> Unit,
+    onLoopDragMove: (Double, Double) -> Unit,
+    onLoopDragEnd: (Double, Double) -> Unit,
+    onSetLoopIn: () -> Unit,
+    onSetLoopOut: () -> Unit,
+    onClearLoop: () -> Unit,
+    onToggleRepeat: () -> Unit,
+    onRefreshTimeline: () -> Unit,
+    onOpenBridgeSetup: () -> Unit,
+    onTrackHeaderClick: (Int) -> Unit,
+    onMuteToggle: (Int) -> Unit,
+    onSoloToggle: (Int) -> Unit,
+    onJumpToPosition: (Double) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val verticalScroll = rememberScrollState()
+
+    var pixelsPerSecond by remember { mutableFloatStateOf(DEFAULT_PX_PER_SEC) }
+    var scrollOffsetSec by remember { mutableFloatStateOf(0f) }
+    var followPlayhead by remember { mutableStateOf(true) }
+    var viewportWidthPx by remember { mutableFloatStateOf(800f) }
+
+    val channelTracks = uiState.channelTracks
+    val timelineData = uiState.timelineData
+    val itemsByTrackIndex = remember(timelineData) {
+        timelineData?.tracks?.associate { it.trackIndex to it.items }.orEmpty()
+    }
+
+    val playheadSec = uiState.effectivePlayheadSeconds
+    val loopRange = uiState.effectiveLoopRange
+
+    // Compute total scrollable project span (at least 60s or max of project length / items / markers / playhead)
+    val maxMarkerOrRegionSec = max(
+        uiState.markers.maxOfOrNull { it.positionSeconds } ?: 0.0,
+        uiState.regions.maxOfOrNull { it.endSeconds } ?: 0.0
+    )
+    val projectDurationSec = max(
+        max(timelineData?.projectLengthSeconds ?: 0.0, maxMarkerOrRegionSec),
+        max(playheadSec + 10.0, 60.0)
+    ) + 12.0
+
+    // Auto-follow playhead during playback
+    LaunchedEffect(playheadSec, followPlayhead, pixelsPerSecond, viewportWidthPx) {
+        if (!followPlayhead || viewportWidthPx <= 0f) return@LaunchedEffect
+        val visibleSpanSec = viewportWidthPx / pixelsPerSecond
+        val playheadF = playheadSec.toFloat()
+        if (playheadF < scrollOffsetSec || playheadF > scrollOffsetSec + visibleSpanSec * 0.85f) {
+            val target = (playheadF - visibleSpanSec * 0.25f).coerceAtLeast(0f)
+            scrollOffsetSec = target
+        }
+    }
+
+    fun hapticTap(action: () -> Unit) {
+        if (uiState.settings.hapticFeedback) {
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+        action()
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(StudioColors.Background)
+    ) {
+        // 1. Timeline Utility Toolbar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(StudioColors.ChannelStrip)
+                .border(1.dp, StudioColors.Border)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TimelineToolChip(
+                label = "Loop In",
+                onClick = { hapticTap(onSetLoopIn) }
+            )
+            TimelineToolChip(
+                label = "Loop Out",
+                onClick = { hapticTap(onSetLoopOut) }
+            )
+            TimelineToolChip(
+                label = "Clear Loop",
+                icon = Icons.Default.Clear,
+                enabled = loopRange != null || !uiState.bridgeState.isOnline,
+                onClick = { hapticTap(onClearLoop) }
+            )
+            TimelineToolChip(
+                label = "Repeat",
+                icon = Icons.Default.Repeat,
+                isActive = uiState.transport.isRepeatEnabled,
+                activeColor = StudioColors.SelectedAccent,
+                onClick = { hapticTap(onToggleRepeat) }
+            )
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(StudioColors.Border)
+            )
+
+            TimelineToolChip(
+                label = "",
+                icon = Icons.Default.ZoomOut,
+                contentDesc = "Zoom Out",
+                onClick = {
+                    pixelsPerSecond = (pixelsPerSecond * 0.72f).coerceIn(MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+                }
+            )
+            TimelineToolChip(
+                label = "",
+                icon = Icons.Default.ZoomIn,
+                contentDesc = "Zoom In",
+                onClick = {
+                    pixelsPerSecond = (pixelsPerSecond * 1.38f).coerceIn(MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+                }
+            )
+            TimelineToolChip(
+                label = "Fit Project",
+                icon = Icons.Default.FitScreen,
+                onClick = {
+                    val contentEnd = max(
+                        timelineData?.projectLengthSeconds ?: 60.0,
+                        maxMarkerOrRegionSec
+                    ).coerceAtLeast(10.0)
+                    val targetPps = ((viewportWidthPx * 0.92f) / contentEnd.toFloat())
+                        .coerceIn(MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+                    pixelsPerSecond = targetPps
+                    scrollOffsetSec = 0f
+                }
+            )
+            TimelineToolChip(
+                label = "Follow",
+                icon = Icons.Default.CenterFocusStrong,
+                isActive = followPlayhead,
+                activeColor = StudioColors.PlayActive,
+                onClick = { followPlayhead = !followPlayhead }
+            )
+
+            // Refresh Timeline
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(StudioColors.ElevatedSurface)
+                    .border(1.dp, StudioColors.Border, RoundedCornerShape(5.dp))
+                    .clickable(onClick = onRefreshTimeline)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (uiState.isLoadingTimeline) {
+                    CircularProgressIndicator(
+                        color = StudioColors.SelectedAccent,
+                        strokeWidth = 1.8.dp,
+                        modifier = Modifier.size(13.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh Timeline",
+                        tint = StudioColors.SelectedAccent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = "Refresh",
+                    color = StudioColors.TextPrimary,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (!uiState.bridgeState.isOnline) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(StudioColors.SoloActive.copy(alpha = 0.16f))
+                        .border(1.dp, StudioColors.SoloActive.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+                        .clickable(onClick = onOpenBridgeSetup)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "Enable Bridge v2 for Clips",
+                        color = StudioColors.SoloActive,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // 2. Main Split Workspace: Left Sticky Headers + Right Ruler & Arrangement Canvas
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            // Left Sticky Track Column
+            Column(
+                modifier = Modifier
+                    .width(HEADER_WIDTH_DP)
+                    .fillMaxHeight()
+                    .background(StudioColors.ChannelStrip)
+                    .border(1.dp, StudioColors.Border)
+            ) {
+                // Top-left corner header matching ruler height
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(RULER_HEIGHT_DP)
+                        .background(StudioColors.RecessedSlot)
+                        .border(1.dp, StudioColors.Border)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Column {
+                        Text(
+                            text = "TRACKS (${channelTracks.size})",
+                            color = StudioColors.TextSecondary,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (loopRange != null) {
+                                "LOOP ${formatCompactMmSs(loopRange.first)}–${formatCompactMmSs(loopRange.second)}"
+                            } else {
+                                "NO LOOP"
+                            },
+                            color = if (loopRange != null) StudioColors.SelectedAccent else StudioColors.TextMuted,
+                            fontSize = 8.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Vertically scrolling track headers synced with lanes
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(verticalScroll)
+                ) {
+                    channelTracks.forEach { track ->
+                        TimelineTrackHeaderRow(
+                            track = track,
+                            onHeaderClick = { hapticTap { onTrackHeaderClick(track.index) } },
+                            onMuteToggle = { hapticTap { onMuteToggle(track.index) } },
+                            onSoloToggle = { hapticTap { onSoloToggle(track.index) } }
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(32.dp))
+                }
+            }
+
+            // Right Timeline Area (Interactive Ruler + Zoomable/Scrollable Clip Lanes)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clipToBounds()
+            ) {
+                val widthPx = with(density) { maxWidth.toPx() }
+                if (abs(widthPx - viewportWidthPx) > 1f) {
+                    viewportWidthPx = widthPx.coerceAtLeast(100f)
+                }
+
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Interactive Top Ruler (Markers, Regions, Time Ticks, Loop Handles, Scrub)
+                    TimelineRuler(
+                        scrollOffsetSec = scrollOffsetSec,
+                        pixelsPerSecond = pixelsPerSecond,
+                        playheadSec = playheadSec,
+                        loopRange = loopRange,
+                        markers = uiState.markers,
+                        regions = uiState.regions,
+                        bpm = uiState.displayBpm,
+                        onScrubStart = {
+                            followPlayhead = false
+                            onScrubStart()
+                        },
+                        onScrubMove = onScrubMove,
+                        onScrubEnd = onScrubEnd,
+                        onLoopDragStart = onLoopDragStart,
+                        onLoopDragMove = onLoopDragMove,
+                        onLoopDragEnd = onLoopDragEnd,
+                        onJumpToPosition = { pos ->
+                            hapticTap { onJumpToPosition(pos) }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(RULER_HEIGHT_DP)
+                    )
+
+                    // Arrangement Track Lanes Canvas
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(verticalScroll)
+                    ) {
+                        val totalLanesHeight = LANE_HEIGHT_DP * max(channelTracks.size, 1) + 32.dp
+                        TimelineLanesCanvas(
+                            tracks = channelTracks,
+                            itemsByTrackIndex = itemsByTrackIndex,
+                            scrollOffsetSec = scrollOffsetSec,
+                            pixelsPerSecond = pixelsPerSecond,
+                            playheadSec = playheadSec,
+                            loopRange = loopRange,
+                            markers = uiState.markers,
+                            bpm = uiState.displayBpm,
+                            onPanAndZoom = { panDeltaPx, zoomFactor, centroidX ->
+                                val oldPps = pixelsPerSecond
+                                val newPps = (oldPps * zoomFactor).coerceIn(MIN_PX_PER_SEC, MAX_PX_PER_SEC)
+                                val secAtCentroid = scrollOffsetSec + (centroidX / oldPps)
+                                var nextOffset = secAtCentroid - (centroidX / newPps) - (panDeltaPx / newPps)
+                                val maxScroll = max(0.0, projectDurationSec - (viewportWidthPx / newPps)).toFloat()
+                                nextOffset = nextOffset.coerceIn(0f, maxScroll)
+                                if (abs(panDeltaPx) > 2f || abs(zoomFactor - 1f) > 0.01f) {
+                                    followPlayhead = false
+                                }
+                                pixelsPerSecond = newPps
+                                scrollOffsetSec = nextOffset
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(totalLanesHeight)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimelineTrackHeaderRow(
+    track: ReaperTrack,
+    onHeaderClick: () -> Unit,
+    onMuteToggle: () -> Unit,
+    onSoloToggle: () -> Unit
+) {
+    val trackColor = track.colorArgb?.let { Color(it) } ?: Color(0xFF4C5B73)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(LANE_HEIGHT_DP)
+            .background(
+                if (track.flags.isSelected) StudioColors.SelectedAccent.copy(alpha = 0.12f)
+                else StudioColors.ChannelStrip
+            )
+            .border(0.5.dp, StudioColors.Border)
+            .clickable(onClick = onHeaderClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(5.dp)
+                .fillMaxHeight()
+                .background(trackColor)
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "#${track.index}",
+                    color = StudioColors.TextMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = track.name,
+                    color = if (track.flags.isSelected) StudioColors.SelectedAccent else StudioColors.TextPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                CompactLaneToggle(
+                    label = "M",
+                    active = track.flags.isMuted,
+                    activeColor = StudioColors.MuteActive,
+                    onClick = onMuteToggle
+                )
+                CompactLaneToggle(
+                    label = "S",
+                    active = track.flags.isAnySoloed,
+                    activeColor = StudioColors.SoloActive,
+                    onClick = onSoloToggle
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactLaneToggle(
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(width = 24.dp, height = 18.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(if (active) activeColor else StudioColors.ElevatedSurface)
+            .border(1.dp, if (active) activeColor else StudioColors.Border, RoundedCornerShape(3.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (active) Color(0xFF0E1117) else StudioColors.TextSecondary,
+            fontSize = 9.5.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+}
+
+private enum class RulerDragMode {
+    SCRUB,
+    LOOP_START,
+    LOOP_END
+}
+
+@Composable
+private fun TimelineRuler(
+    scrollOffsetSec: Float,
+    pixelsPerSecond: Float,
+    playheadSec: Double,
+    loopRange: Pair<Double, Double>?,
+    markers: List<ReaperMarker>,
+    regions: List<ReaperRegion>,
+    bpm: Double?,
+    onScrubStart: () -> Unit,
+    onScrubMove: (Double) -> Unit,
+    onScrubEnd: (Double) -> Unit,
+    onLoopDragStart: () -> Unit,
+    onLoopDragMove: (Double, Double) -> Unit,
+    onLoopDragEnd: (Double, Double) -> Unit,
+    onJumpToPosition: (Double) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestOffset by rememberUpdatedState(scrollOffsetSec)
+    val latestPps by rememberUpdatedState(pixelsPerSecond)
+    val latestLoop by rememberUpdatedState(loopRange)
+    val latestMarkers by rememberUpdatedState(markers)
+    val latestRegions by rememberUpdatedState(regions)
+    val latestOnScrubStart by rememberUpdatedState(onScrubStart)
+    val latestOnScrubMove by rememberUpdatedState(onScrubMove)
+    val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val latestOnLoopStart by rememberUpdatedState(onLoopDragStart)
+    val latestOnLoopMove by rememberUpdatedState(onLoopDragMove)
+    val latestOnLoopEnd by rememberUpdatedState(onLoopDragEnd)
+    val latestOnJump by rememberUpdatedState(onJumpToPosition)
+
+    val timeLabelPaint = remember {
+        Paint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.argb(210, 175, 188, 204)
+            typeface = Typeface.MONOSPACE
+        }
+    }
+    val tagPaint = remember {
+        Paint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.argb(245, 14, 17, 23)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+    }
+
+    Canvas(
+        modifier = modifier
+            .background(StudioColors.RecessedSlot)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val downEvent = awaitPointerEvent()
+                        val down = downEvent.changes.firstOrNull { it.pressed && !it.previousPressed }
+                            ?: continue
+                        val pointerId = down.id
+                        val downPos = down.position
+                        down.consume()
+
+                        fun xToSec(x: Float): Double =
+                            (latestOffset + (x / latestPps)).toDouble().coerceAtLeast(0.0)
+
+                        fun secToX(sec: Double): Float =
+                            ((sec - latestOffset) * latestPps).toFloat()
+
+                        // Check if user grabbed a Loop Start or Loop End handle
+                        val handleHitPx = 22.dp.toPx()
+                        val curLoop = latestLoop
+                        val dragMode = when {
+                            curLoop != null && abs(downPos.x - secToX(curLoop.first)) <= handleHitPx ->
+                                RulerDragMode.LOOP_START
+                            curLoop != null && abs(downPos.x - secToX(curLoop.second)) <= handleHitPx ->
+                                RulerDragMode.LOOP_END
+                            else -> RulerDragMode.SCRUB
+                        }
+
+                        var moved = 0f
+                        var startedDrag = false
+                        var currentSec = xToSec(downPos.x)
+                        var loopS = curLoop?.first ?: 0.0
+                        var loopE = curLoop?.second ?: 0.0
+
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val change = ev.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (change.changedToUpIgnoreConsumed() || !change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            val delta = change.position - change.previousPosition
+                            moved += abs(delta.x) + abs(delta.y)
+                            if (!startedDrag && moved > 4f) {
+                                startedDrag = true
+                                if (dragMode == RulerDragMode.SCRUB) latestOnScrubStart() else latestOnLoopStart()
+                            }
+                            if (startedDrag) {
+                                change.consume()
+                                currentSec = xToSec(change.position.x)
+                                when (dragMode) {
+                                    RulerDragMode.SCRUB -> latestOnScrubMove(currentSec)
+                                    RulerDragMode.LOOP_START -> {
+                                        loopS = min(currentSec, loopE - 0.1).coerceAtLeast(0.0)
+                                        latestOnLoopMove(loopS, loopE)
+                                    }
+                                    RulerDragMode.LOOP_END -> {
+                                        loopE = max(currentSec, loopS + 0.1)
+                                        latestOnLoopMove(loopS, loopE)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (startedDrag) {
+                            when (dragMode) {
+                                RulerDragMode.SCRUB -> latestOnScrubEnd(currentSec)
+                                RulerDragMode.LOOP_START, RulerDragMode.LOOP_END -> latestOnLoopEnd(loopS, loopE)
+                            }
+                        } else {
+                            // Single tap on ruler: check Region band (top) or Marker flag, otherwise seek!
+                            val regionRowBottom = size.height * 0.36f
+                            val tappedSec = xToSec(downPos.x)
+                            val hitRegion = if (downPos.y <= regionRowBottom) {
+                                latestRegions.firstOrNull { tappedSec >= it.startSeconds && tappedSec <= it.endSeconds }
+                            } else null
+
+                            val hitMarker = latestMarkers.minByOrNull { abs(secToX(it.positionSeconds) - downPos.x) }
+                                ?.takeIf { abs(secToX(it.positionSeconds) - downPos.x) <= 18.dp.toPx() }
+
+                            when {
+                                hitRegion != null -> latestOnJump(hitRegion.startSeconds)
+                                hitMarker != null -> latestOnJump(hitMarker.positionSeconds)
+                                else -> latestOnScrubEnd(tappedSec)
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        val w = size.width
+        val h = size.height
+        val regionBandH = h * 0.34f
+        val timeBandTop = regionBandH
+
+        fun secToX(sec: Double): Float = ((sec - scrollOffsetSec) * pixelsPerSecond).toFloat()
+
+        // 1. Regions bar along top band
+        tagPaint.textSize = 9.dp.toPx()
+        regions.forEach { region ->
+            val x1 = secToX(region.startSeconds)
+            val x2 = secToX(region.endSeconds)
+            if (x2 < 0f || x1 > w) return@forEach
+            val left = x1.coerceAtLeast(0f)
+            val right = x2.coerceAtMost(w)
+            val barW = (right - left).coerceAtLeast(2f)
+            val regColor = region.colorArgb?.let { Color(it) } ?: StudioColors.PlayActive
+
+            drawRoundRect(
+                color = regColor.copy(alpha = 0.85f),
+                topLeft = Offset(left, 2.dp.toPx()),
+                size = Size(barW, regionBandH - 4.dp.toPx()),
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+            if (barW > 24.dp.toPx()) {
+                clipRect(left = left + 3.dp.toPx(), top = 0f, right = right - 2.dp.toPx(), bottom = regionBandH) {
+                    drawContext.canvas.nativeCanvas.drawText(
+                        region.name,
+                        left + 4.dp.toPx(),
+                        regionBandH - 5.dp.toPx(),
+                        tagPaint
+                    )
+                }
+            }
+        }
+
+        // Divider between region band and time ruler
+        drawLine(
+            color = StudioColors.Border,
+            start = Offset(0f, timeBandTop),
+            end = Offset(w, timeBandTop),
+            strokeWidth = 1.dp.toPx()
+        )
+
+        // 2. Wall-clock Time Ticks (MM:SS) + subtle beat ticks
+        val stepSec = chooseTickIntervalSec(pixelsPerSecond)
+        val startTick = floor(scrollOffsetSec / stepSec).toInt() * stepSec
+        val endSec = scrollOffsetSec + (w / pixelsPerSecond)
+        timeLabelPaint.textSize = 9.5.dp.toPx()
+
+        var t = startTick.toDouble()
+        while (t <= endSec + stepSec) {
+            val x = secToX(t)
+            if (x in -40f..(w + 40f)) {
+                drawLine(
+                    color = StudioColors.TextMuted.copy(alpha = 0.7f),
+                    start = Offset(x, timeBandTop + 4.dp.toPx()),
+                    end = Offset(x, h),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    formatCompactMmSs(t),
+                    x + 3.dp.toPx(),
+                    timeBandTop + 14.dp.toPx(),
+                    timeLabelPaint
+                )
+            }
+            t += stepSec
+        }
+
+        // Subtle beat ticks when zoomed in and BPM known
+        if (bpm != null && bpm > 0.0) {
+            val secPerBeat = 60.0 / bpm
+            if (secPerBeat * pixelsPerSecond >= 12.0) {
+                val firstBeat = ceil(scrollOffsetSec / secPerBeat).toLong()
+                val lastBeat = floor(endSec / secPerBeat).toLong()
+                for (b in firstBeat..lastBeat) {
+                    val bx = secToX(b * secPerBeat)
+                    drawLine(
+                        color = StudioColors.Border.copy(alpha = 0.7f),
+                        start = Offset(bx, h - 6.dp.toPx()),
+                        end = Offset(bx, h),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
+            }
+        }
+
+        // 3. Loop range bar & draggable Start / End handles on ruler
+        if (loopRange != null) {
+            val lx1 = secToX(loopRange.first)
+            val lx2 = secToX(loopRange.second)
+            if (lx2 >= 0f && lx1 <= w) {
+                drawRect(
+                    color = StudioColors.SelectedAccent.copy(alpha = 0.25f),
+                    topLeft = Offset(lx1.coerceAtLeast(0f), timeBandTop),
+                    size = Size((lx2.coerceAtMost(w) - lx1.coerceAtLeast(0f)).coerceAtLeast(1f), h - timeBandTop)
+                )
+                // Left (Start) handle triangle
+                if (lx1 in -12f..(w + 12f)) {
+                    val handlePath = Path().apply {
+                        moveTo(lx1, h)
+                        lineTo(lx1, h - 14.dp.toPx())
+                        lineTo(lx1 + 10.dp.toPx(), h - 14.dp.toPx())
+                        close()
+                    }
+                    drawPath(handlePath, color = StudioColors.SelectedAccent)
+                }
+                // Right (End) handle triangle
+                if (lx2 in -12f..(w + 12f)) {
+                    val handlePath = Path().apply {
+                        moveTo(lx2, h)
+                        lineTo(lx2, h - 14.dp.toPx())
+                        lineTo(lx2 - 10.dp.toPx(), h - 14.dp.toPx())
+                        close()
+                    }
+                    drawPath(handlePath, color = StudioColors.SelectedAccent)
+                }
+            }
+        }
+
+        // 4. Markers as colored vertical flags with labels
+        markers.forEach { marker ->
+            val mx = secToX(marker.positionSeconds)
+            if (mx !in -60f..(w + 20f)) return@forEach
+            val mColor = marker.colorArgb?.let { Color(it) } ?: StudioColors.SoloActive
+            drawLine(
+                color = mColor,
+                start = Offset(mx, timeBandTop),
+                end = Offset(mx, h),
+                strokeWidth = 1.8.dp.toPx()
+            )
+            val flagText = "M${marker.id} ${marker.name}".take(12)
+            val flagW = (tagPaint.measureText(flagText) + 8.dp.toPx()).coerceAtMost(78.dp.toPx())
+            val flagH = 14.dp.toPx()
+            val flagTop = h - flagH - 2.dp.toPx()
+            drawRoundRect(
+                color = mColor,
+                topLeft = Offset(mx, flagTop),
+                size = Size(flagW, flagH),
+                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            )
+            clipRect(left = mx + 2.dp.toPx(), top = flagTop, right = mx + flagW - 2.dp.toPx(), bottom = flagTop + flagH) {
+                drawContext.canvas.nativeCanvas.drawText(
+                    flagText,
+                    mx + 3.dp.toPx(),
+                    flagTop + flagH - 3.dp.toPx(),
+                    tagPaint
+                )
+            }
+        }
+
+        // 5. Playhead indicator triangle on ruler
+        val px = secToX(playheadSec)
+        if (px in -10f..(w + 10f)) {
+            val phPath = Path().apply {
+                moveTo(px - 6.dp.toPx(), timeBandTop)
+                lineTo(px + 6.dp.toPx(), timeBandTop)
+                lineTo(px, timeBandTop + 9.dp.toPx())
+                close()
+            }
+            drawPath(phPath, color = Color.White)
+            drawLine(
+                color = Color.White,
+                start = Offset(px, timeBandTop),
+                end = Offset(px, h),
+                strokeWidth = 1.8.dp.toPx()
+            )
+        }
+
+        // Bottom border
+        drawLine(
+            color = StudioColors.Border,
+            start = Offset(0f, h),
+            end = Offset(w, h),
+            strokeWidth = 1.dp.toPx()
+        )
+    }
+}
+
+@Composable
+private fun TimelineLanesCanvas(
+    tracks: List<ReaperTrack>,
+    itemsByTrackIndex: Map<Int, List<TimelineMediaItem>>,
+    scrollOffsetSec: Float,
+    pixelsPerSecond: Float,
+    playheadSec: Double,
+    loopRange: Pair<Double, Double>?,
+    markers: List<ReaperMarker>,
+    bpm: Double?,
+    onPanAndZoom: (panDeltaPx: Float, zoomFactor: Float, centroidX: Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestOnPanAndZoom by rememberUpdatedState(onPanAndZoom)
+
+    val clipLabelPaint = remember {
+        Paint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.argb(245, 240, 244, 248)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+    }
+
+    Canvas(
+        modifier = modifier
+            .background(StudioColors.Background)
+            .pointerInput(Unit) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    if (abs(pan.x) > 0.2f || abs(zoom - 1f) > 0.002f) {
+                        latestOnPanAndZoom(pan.x, zoom, centroid.x)
+                    }
+                }
+            }
+    ) {
+        val w = size.width
+        val h = size.height
+        val laneH = LANE_HEIGHT_DP.toPx()
+
+        fun secToX(sec: Double): Float = ((sec - scrollOffsetSec) * pixelsPerSecond).toFloat()
+
+        // 1. Alternating track lane rows
+        tracks.forEachIndexed { rowIdx, track ->
+            val topY = rowIdx * laneH
+            val rowBg = if (rowIdx % 2 == 0) StudioColors.Background else Color(0xFF151820)
+            drawRect(
+                color = rowBg,
+                topLeft = Offset(0f, topY),
+                size = Size(w, laneH)
+            )
+            drawLine(
+                color = StudioColors.Border.copy(alpha = 0.55f),
+                start = Offset(0f, topY + laneH),
+                end = Offset(w, topY + laneH),
+                strokeWidth = 0.8.dp.toPx()
+            )
+        }
+
+        // 2. Vertical time grid lines
+        val stepSec = chooseTickIntervalSec(pixelsPerSecond)
+        val startTick = floor(scrollOffsetSec / stepSec).toInt() * stepSec
+        val endSec = scrollOffsetSec + (w / pixelsPerSecond)
+        var t = startTick.toDouble()
+        while (t <= endSec + stepSec) {
+            val gx = secToX(t)
+            if (gx in 0f..w) {
+                drawLine(
+                    color = StudioColors.Border.copy(alpha = 0.35f),
+                    start = Offset(gx, 0f),
+                    end = Offset(gx, h),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+            t += stepSec
+        }
+
+        // Subtle beat grid lines when zoomed in
+        if (bpm != null && bpm > 0.0) {
+            val secPerBeat = 60.0 / bpm
+            if (secPerBeat * pixelsPerSecond >= 16.0) {
+                val firstBeat = ceil(scrollOffsetSec / secPerBeat).toLong()
+                val lastBeat = floor(endSec / secPerBeat).toLong()
+                for (b in firstBeat..lastBeat) {
+                    val bx = secToX(b * secPerBeat)
+                    drawLine(
+                        color = StudioColors.Border.copy(alpha = 0.16f),
+                        start = Offset(bx, 0f),
+                        end = Offset(bx, h),
+                        strokeWidth = 0.8.dp.toPx()
+                    )
+                }
+            }
+        }
+
+        // 3. Media Items / Clips on each track lane
+        clipLabelPaint.textSize = 10.dp.toPx()
+        val clipPadV = 5.dp.toPx()
+        val corner = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+
+        tracks.forEachIndexed { rowIdx, track ->
+            val topY = rowIdx * laneH + clipPadV
+            val clipH = (laneH - clipPadV * 2f).coerceAtLeast(8f)
+            val trackDefaultColor = track.colorArgb?.let { Color(it) } ?: Color(0xFF3E6B89)
+            val items = itemsByTrackIndex[track.index].orEmpty()
+
+            items.forEach { item ->
+                val x1 = secToX(item.positionSeconds)
+                val x2 = secToX(item.endSeconds)
+                if (x2 < 0f || x1 > w) return@forEach
+
+                val drawLeft = x1.coerceAtLeast(-2f)
+                val drawRight = x2.coerceAtMost(w + 2f)
+                val drawW = (drawRight - drawLeft).coerceAtLeast(2.dp.toPx())
+
+                val baseColor = item.colorArgb?.let { Color(it) } ?: trackDefaultColor
+                val fillAlpha = if (item.isMuted || track.flags.isMuted) 0.25f else 0.72f
+
+                drawRoundRect(
+                    color = baseColor.copy(alpha = fillAlpha),
+                    topLeft = Offset(drawLeft, topY),
+                    size = Size(drawW, clipH),
+                    cornerRadius = corner
+                )
+
+                // Top crisp accent header strip inside clip
+                drawRoundRect(
+                    color = baseColor.copy(alpha = if (item.isMuted) 0.35f else 0.98f),
+                    topLeft = Offset(drawLeft, topY),
+                    size = Size(drawW, 4.dp.toPx()),
+                    cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                )
+
+                // Diagonal hatch stripes for muted clips
+                if (item.isMuted) {
+                    clipRect(left = drawLeft, top = topY, right = drawLeft + drawW, bottom = topY + clipH) {
+                        val stripeGap = 10.dp.toPx()
+                        var sx = drawLeft - clipH
+                        while (sx < drawLeft + drawW + clipH) {
+                            drawLine(
+                                color = Color.Black.copy(alpha = 0.35f),
+                                start = Offset(sx, topY + clipH),
+                                end = Offset(sx + clipH, topY),
+                                strokeWidth = 2.dp.toPx()
+                            )
+                            sx += stripeGap
+                        }
+                    }
+                }
+
+                // Clip border
+                drawRoundRect(
+                    color = baseColor.copy(alpha = if (item.isMuted) 0.4f else 0.95f),
+                    topLeft = Offset(drawLeft, topY),
+                    size = Size(drawW, clipH),
+                    cornerRadius = corner,
+                    style = Stroke(width = 1.dp.toPx())
+                )
+
+                // Clip / Take name text
+                if (drawW > 22.dp.toPx() && item.name.isNotBlank()) {
+                    clipRect(
+                        left = drawLeft + 4.dp.toPx(),
+                        top = topY,
+                        right = drawLeft + drawW - 4.dp.toPx(),
+                        bottom = topY + clipH
+                    ) {
+                        drawContext.canvas.nativeCanvas.drawText(
+                            if (item.isMuted) "[M] ${item.name}" else item.name,
+                            drawLeft + 5.dp.toPx(),
+                            topY + 17.dp.toPx(),
+                            clipLabelPaint
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Translucent Cyan Loop Range Overlay spanning all lanes
+        if (loopRange != null) {
+            val lx1 = secToX(loopRange.first)
+            val lx2 = secToX(loopRange.second)
+            if (lx2 >= 0f && lx1 <= w) {
+                val left = lx1.coerceAtLeast(0f)
+                val right = lx2.coerceAtMost(w)
+                drawRect(
+                    color = StudioColors.SelectedAccent.copy(alpha = 0.13f),
+                    topLeft = Offset(left, 0f),
+                    size = Size((right - left).coerceAtLeast(1f), h)
+                )
+                if (lx1 in 0f..w) {
+                    drawLine(
+                        color = StudioColors.SelectedAccent.copy(alpha = 0.75f),
+                        start = Offset(lx1, 0f),
+                        end = Offset(lx1, h),
+                        strokeWidth = 1.4.dp.toPx()
+                    )
+                }
+                if (lx2 in 0f..w) {
+                    drawLine(
+                        color = StudioColors.SelectedAccent.copy(alpha = 0.75f),
+                        start = Offset(lx2, 0f),
+                        end = Offset(lx2, h),
+                        strokeWidth = 1.4.dp.toPx()
+                    )
+                }
+            }
+        }
+
+        // 5. Subtle Marker guide hairlines across lanes
+        markers.forEach { marker ->
+            val mx = secToX(marker.positionSeconds)
+            if (mx in 0f..w) {
+                val mColor = marker.colorArgb?.let { Color(it) } ?: StudioColors.SoloActive
+                drawLine(
+                    color = mColor.copy(alpha = 0.28f),
+                    start = Offset(mx, 0f),
+                    end = Offset(mx, h),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+        }
+
+        // 6. Bright Real-Time Vertical Playhead Line
+        val px = secToX(playheadSec)
+        if (px in 0f..w) {
+            drawLine(
+                color = Color.White,
+                start = Offset(px, 0f),
+                end = Offset(px, h),
+                strokeWidth = 2.dp.toPx()
+            )
+        }
+    }
+}
+
+@Composable
+private fun TimelineToolChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    contentDesc: String? = null,
+    isActive: Boolean = false,
+    enabled: Boolean = true,
+    activeColor: Color = StudioColors.SelectedAccent,
+    onClick: () -> Unit
+) {
+    val bg = if (isActive) activeColor.copy(alpha = 0.22f) else StudioColors.ElevatedSurface
+    val border = if (isActive) activeColor else StudioColors.Border
+    val fg = when {
+        !enabled -> StudioColors.TextMuted
+        isActive -> activeColor
+        else -> StudioColors.TextPrimary
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(5.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDesc ?: label,
+                tint = fg,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                color = fg,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+private fun chooseTickIntervalSec(pixelsPerSecond: Float): Int {
+    val targetPxPerTick = 78f
+    val rawSec = targetPxPerTick / pixelsPerSecond.coerceAtLeast(1f)
+    return when {
+        rawSec <= 1f -> 1
+        rawSec <= 2f -> 2
+        rawSec <= 5f -> 5
+        rawSec <= 10f -> 10
+        rawSec <= 15f -> 15
+        rawSec <= 30f -> 30
+        else -> 60
+    }
+}
+
+private fun formatCompactMmSs(seconds: Double): String {
+    val safe = seconds.coerceAtLeast(0.0).toLong()
+    val mins = safe / 60L
+    val secs = safe % 60L
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
+}

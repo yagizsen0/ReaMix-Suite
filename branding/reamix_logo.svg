@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Studio dark rounded plate gradient -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E242E" />
+      <stop offset="50%" stop-color="#141820" />
+      <stop offset="100%" stop-color="#0D1016" />
+    </linearGradient>
+
+    <!-- Subtle metallic top bevel rim -->
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3E4B5E" />
+      <stop offset="45%" stop-color="#252C38" />
+      <stop offset="100%" stop-color="#00E5FF" stop-opacity="0.45" />
+    </linearGradient>
+
+    <!-- Cyan to Teal pro-audio signal gradient -->
+    <linearGradient id="cyanTeal" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00E5FF" />
+      <stop offset="100%" stop-color="#00BFA5" />
+    </linearGradient>
+
+    <!-- Vertical fader glow fill -->
+    <linearGradient id="faderGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#00E5FF" />
+      <stop offset="100%" stop-color="#00BFA5" />
+    </linearGradient>
+
+    <!-- Metallic fader cap bevel -->
+    <linearGradient id="capGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F2F6FA" />
+      <stop offset="48%" stop-color="#CFD8E3" />
+      <stop offset="52%" stop-color="#AAB6C5" />
+      <stop offset="100%" stop-color="#DCE4EE" />
+    </linearGradient>
+
+    <!-- Subtle radial ambient glow behind emblem -->
+    <radialGradient id="ambientGlow" cx="48%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.16" />
+      <stop offset="70%" stop-color="#00BFA5" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Rounded-square studio console chassis -->
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="url(#bgGrad)" stroke="url(#rimGrad)" stroke-width="18" />
+  <rect x="64" y="64" width="896" height="896" rx="188" fill="url(#ambientGlow)" />
+
+  <!-- Subtle dB tick marks left of fader track -->
+  <g stroke="#4B596E" stroke-width="12" stroke-linecap="round">
+    <line x1="184" y1="268" x2="226" y2="268" />
+    <line x1="198" y1="358" x2="226" y2="358" />
+    <line x1="170" y1="446" x2="226" y2="446" stroke="#00E5FF" />
+    <line x1="198" y1="538" x2="226" y2="538" />
+    <line x1="184" y1="628" x2="226" y2="628" />
+    <line x1="198" y1="718" x2="226" y2="718" />
+  </g>
+
+  <!-- Vertical recessed fader slot -->
+  <rect x="318" y="210" width="60" height="604" rx="30" fill="#090C11" stroke="#2B3444" stroke-width="8" />
+
+  <!-- Illuminated cyan-teal fader level bar (bottom up to cap) -->
+  <rect x="330" y="452" width="36" height="348" rx="18" fill="url(#faderGlow)" />
+
+  <!-- Metallic studio console fader cap -->
+  <rect x="248" y="382" width="200" height="128" rx="26" fill="url(#capGrad)" stroke="#0D1118" stroke-width="10" />
+  <!-- Center unity index groove on fader cap -->
+  <rect x="268" y="438" width="160" height="16" rx="8" fill="#111318" />
+  <rect x="294" y="442" width="108" height="8" rx="4" fill="#00E5FF" />
+
+  <!-- Geometric wireless / audio signal arcs radiating from fader -->
+  <path
+    d="M 520 326 A 196 196 0 0 1 520 582"
+    fill="none"
+    stroke="url(#cyanTeal)"
+    stroke-width="46"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 618 242 A 316 316 0 0 1 618 666"
+    fill="none"
+    stroke="url(#cyanTeal)"
+    stroke-width="46"
+    stroke-linecap="round"
+    stroke-opacity="0.88"
+  />
+
+  <!-- Crisp studio VU signal pill cluster (lower-right balance) -->
+  <rect x="526" y="728" width="52" height="72" rx="14" fill="#00E676" />
+  <rect x="606" y="690" width="52" height="110" rx="14" fill="#00BFA5" />
+  <rect x="686" y="650" width="52" height="150" rx="14" fill="#00E5FF" />
+</svg>

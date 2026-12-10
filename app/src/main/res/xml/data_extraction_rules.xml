@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ (API 31+) Backup & Device Transfer Rules.
+  Excludes the local Jetpack DataStore file from cloud backup so optional saved
+  REAPER WebRC passwords are never uploaded to external cloud storage.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="datastore/reamix_preferences.preferences_pb" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="datastore/reamix_preferences.preferences_pb" />
+    </device-transfer>
+</data-extraction-rules>

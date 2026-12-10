@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 8–11 (API 26–30) Auto Backup Rules.
+  Excludes local DataStore preferences containing optional saved WebRC credentials.
+-->
+<full-backup-content>
+    <exclude domain="file" path="datastore/reamix_preferences.preferences_pb" />
+</full-backup-content>

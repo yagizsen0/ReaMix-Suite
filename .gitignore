@@ -1,0 +1,52 @@
+# ==============================================================================
+# ReaMix Suite — Root .gitignore (Security & Clean Public Repository)
+# ==============================================================================
+
+# --- Signing Secrets & Private Credentials (NEVER COMMIT) ---
+keystore.properties
+keystore/
+*.jks
+*.keystore
+*.pepk
+.env
+.env.*
+
+# --- Release Staging & Large Compiled Binaries (Use GitHub Releases Instead) ---
+release_assets/
+*.apk
+*.aab
+*.exe
+*.msi
+*.zip
+
+# --- Android / Gradle / Kotlin Build Artifacts ---
+*.iml
+.gradle/
+.kotlin/
+/local.properties
+/.idea/
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+
+# --- Windows PC Companion (Python / PyInstaller / Bundled ADB) ---
+pc_companion/dist/
+pc_companion/build/
+pc_companion/*.spec
+pc_companion/venv/
+pc_companion/.venv/
+pc_companion/adb/
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# --- OS / Editor Junk ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle dB ticks left of fader -->
+    <path
+        android:strokeColor="#4B596E"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M29,34h3.5 M30,42h2.5 M30,58h2.5 M29,66h3.5 M30,74h2.5" />
+    <path
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.4"
+        android:strokeLineCap="round"
+        android:pathData="M28,50h4.5" />
+
+    <!-- Recessed vertical fader track -->
+    <path
+        android:fillColor="#090C11"
+        android:strokeColor="#2B3444"
+        android:strokeWidth="0.9"
+        android:pathData="M40.5,27h5a2.5,2.5 0,0 1,2.5 2.5v49a2.5,2.5 0,0 1,-2.5 2.5h-5a2.5,2.5 0,0 1,-2.5 -2.5v-49a2.5,2.5 0,0 1,2.5 -2.5z" />
+
+    <!-- Cyan-to-Teal illuminated level bar -->
+    <path android:pathData="M41.5,50h3a1.5,1.5 0,0 1,1.5 1.5v27a1.5,1.5 0,0 1,-1.5 1.5h-3a1.5,1.5 0,0 1,-1.5 -1.5v-27a1.5,1.5 0,0 1,1.5 -1.5z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="43"
+                android:startY="50"
+                android:endX="43"
+                android:endY="80">
+                <item android:offset="0.0" android:color="#00E5FF" />
+                <item android:offset="1.0" android:color="#00BFA5" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Brushed metallic fader cap -->
+    <path
+        android:strokeColor="#0D1118"
+        android:strokeWidth="1.0"
+        android:pathData="M35.5,43.5h15a2.5,2.5 0,0 1,2.5 2.5v7.5a2.5,2.5 0,0 1,-2.5 2.5h-15a2.5,2.5 0,0 1,-2.5 -2.5v-7.5a2.5,2.5 0,0 1,2.5 -2.5z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="43"
+                android:startY="43.5"
+                android:endX="43"
+                android:endY="56">
+                <item android:offset="0.0" android:color="#F2F6FA" />
+                <item android:offset="0.5" android:color="#C9D3DF" />
+                <item android:offset="1.0" android:color="#DCE4EE" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Fader cap unity center line -->
+    <path
+        android:fillColor="#111318"
+        android:pathData="M35.5,49h15v1.6h-15z" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M38,49.4h10v0.8h-10z" />
+
+    <!-- Dual geometric cyan-teal signal arcs -->
+    <path
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:pathData="M57.5,39 A15.5,15.5 0,0 1,57.5 60.5">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="56"
+                android:startY="38"
+                android:endX="72"
+                android:endY="62">
+                <item android:offset="0.0" android:color="#00E5FF" />
+                <item android:offset="1.0" android:color="#00BFA5" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:pathData="M65.5,32 A24.5,24.5 0,0 1,65.5 67.5">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="64"
+                android:startY="31"
+                android:endX="82"
+                android:endY="68">
+                <item android:offset="0.0" android:color="#00E5FF" />
+                <item android:offset="1.0" android:color="#00BFA5" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lower-right VU bars -->
+    <path
+        android:fillColor="#00E676"
+        android:pathData="M58.5,73.5h3a1,1 0,0 1,1 1v5a1,1 0,0 1,-1 1h-3a1,1 0,0 1,-1 -1v-5a1,1 0,0 1,1 -1z" />
+    <path
+        android:fillColor="#00BFA5"
+        android:pathData="M65.5,70h3a1,1 0,0 1,1 1v8.5a1,1 0,0 1,-1 1h-3a1,1 0,0 1,-1 -1v-8.5a1,1 0,0 1,1 -1z" />
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M72.5,66.5h3a1,1 0,0 1,1 1v12a1,1 0,0 1,-1 1h-3a1,1 0,0 1,-1 -1v-12a1,1 0,0 1,1 -1z" />
+</vector>
