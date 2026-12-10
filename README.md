@@ -124,10 +124,9 @@ ReaMix-Suite/
 │   ├── packaging/           # PyInstaller build_exe.bat & Inno Setup ReaMix_Setup.iss
 │   └── tests/               # Python unit tests
 ├── reaper_script/           # ReaMix_Bridge.lua (v2.6 single-instance REAPER companion script)
-├── branding/                # Master SVG logo, icon pipeline, screenshot & Play Store asset scripts
+├── branding/                # Master SVG logo, icon pipeline & screenshot capture scripts
 ├── docs/                    # GitHub visuals (docs/images/) & release notes templates
 ├── scripts/                 # Keystore generator & GitHub Release asset staging scripts
-├── PLAY_STORE_RELEASE_GUIDE.md
 └── LICENSE                  # GNU General Public License v3.0
 ```
 
@@ -140,9 +139,9 @@ Requires **JDK 17** and **Android SDK (API 36)** configured in `local.properties
 # Build Debug APK -> app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleDebug
 
-# Build signed Play Store App Bundle & Release APK (requires local keystore.properties)
-# Run scripts/generate_release_keystore.bat (or .sh) once to create a local upload keystore
-./gradlew bundleRelease assembleRelease
+# Build signed Release APK (requires local keystore.properties)
+# Run scripts/generate_release_keystore.bat (or .sh) once to create a local release keystore
+./gradlew assembleRelease
 ```
 *(On Windows PowerShell/CMD, use `gradlew.bat` instead of `./gradlew`.)*
 

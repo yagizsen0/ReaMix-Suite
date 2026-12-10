@@ -2,7 +2,7 @@
 set -euo pipefail
 
 echo "========================================================================"
-echo "  ReaMix Remote - Google Play Upload Keystore Generator (macOS/Linux)"
+echo "  ReaMix Remote - Android Release Keystore Generator (macOS/Linux)"
 echo "========================================================================"
 echo ""
 
@@ -20,7 +20,7 @@ fi
 
 if [[ -f "${KEYSTORE_FILE}" ]]; then
   echo "[WARNING] Keystore already exists at: ${KEYSTORE_FILE}"
-  read -r -p "Overwrite existing keystore? Only do this BEFORE your first Play Store upload! (y/N): " OVERWRITE
+  read -r -p "Overwrite existing keystore? Keep your existing key if users already have the app installed! (y/N): " OVERWRITE
   if [[ ! "${OVERWRITE}" =~ ^[Yy]$ ]]; then
     echo "Aborted. Existing keystore was NOT modified."
     exit 0
@@ -57,7 +57,7 @@ keytool -genkeypair \
   -dname "CN=Biberzahi Records, OU=ReaMix Audio, O=Biberzahi Records, L=Istanbul, ST=Istanbul, C=TR"
 
 cat > "${PROPS_FILE}" <<EOF
-# Local Google Play release signing credentials (GITIGNORED - NEVER COMMIT)
+# Local Android release signing credentials (GITIGNORED - NEVER COMMIT)
 storeFile=keystore/reamix-upload-key.jks
 storePassword=${STORE_PASS}
 keyAlias=${KEY_ALIAS}
@@ -75,6 +75,6 @@ echo ""
 echo "CRITICAL BACKUP INSTRUCTIONS:"
 echo "  1. Store ${KEYSTORE_FILE} and its passwords in an encrypted backup."
 echo "  2. NEVER commit keystore.properties or *.jks to Git (already gitignored)."
-echo "  3. Build your signed Google Play App Bundle:"
-echo "       ./gradlew bundleRelease"
+echo "  3. Build your signed Release APK:"
+echo "       ./gradlew assembleRelease"
 echo "========================================================================"

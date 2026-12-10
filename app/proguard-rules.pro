@@ -1,8 +1,8 @@
 # ==============================================================================
-# ReaMix Remote — Production R8 / ProGuard Rules (Google Play Release)
+# ReaMix Remote — Production R8 / ProGuard Rules
 # ==============================================================================
 
-# Preserve stack trace line numbers & generic/annotation metadata for Play Console
+# Preserve stack trace line numbers & generic/annotation metadata for crash diagnostics
 -keepattributes SourceFile,LineNumberTable
 -keepattributes Signature,InnerClasses,EnclosingMethod
 -keepattributes RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault

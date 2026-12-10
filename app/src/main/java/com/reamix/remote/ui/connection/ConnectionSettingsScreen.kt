@@ -1558,7 +1558,7 @@ private fun AboutAndLegalCard() {
             }
         }
 
-        // Clickable Privacy Policy Link (required for Play Store CAMERA permission compliance)
+        // Clickable Privacy Policy Link
         OutlinedButton(
             onClick = {
                 runCatching {

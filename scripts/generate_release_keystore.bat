@@ -2,7 +2,7 @@
 setlocal enabledelayedexpansion
 
 echo ========================================================================
-echo   ReaMix Remote - Google Play Upload Keystore Generator (Windows)
+echo   ReaMix Remote - Android Release Keystore Generator (Windows)
 echo ========================================================================
 echo.
 
@@ -29,7 +29,7 @@ if exist "%KEYSTORE_FILE%" (
     echo [WARNING] Keystore already exists at:
     echo   %KEYSTORE_FILE%
     echo.
-    set /p OVERWRITE="Overwrite existing keystore? Only do this BEFORE your first Play Store upload! (y/N): "
+    set /p OVERWRITE="Overwrite existing keystore? Keep your existing key if users already have the app installed! (y/N): "
     if /i not "!OVERWRITE!"=="y" (
         echo Aborted. Existing keystore was NOT modified.
         exit /b 0
@@ -39,7 +39,7 @@ if exist "%KEYSTORE_FILE%" (
 
 if not exist "%KEYSTORE_DIR%" mkdir "%KEYSTORE_DIR%"
 
-echo Enter a strong password (minimum 6 characters) for your Google Play upload keystore.
+echo Enter a strong password (minimum 6 characters) for your Android release keystore.
 set /p STORE_PASS="Keystore password: "
 if "!STORE_PASS!"=="" (
     echo [ERROR] Password cannot be empty.
@@ -69,7 +69,7 @@ if %errorlevel% neq 0 (
 )
 
 (
-    echo # Local Google Play release signing credentials (GITIGNORED - NEVER COMMIT)
+    echo # Local Android release signing credentials (GITIGNORED - NEVER COMMIT)
     echo storeFile=keystore/reamix-upload-key.jks
     echo storePassword=!STORE_PASS!
     echo keyAlias=%KEY_ALIAS%
@@ -87,7 +87,7 @@ echo CRITICAL BACKUP INSTRUCTIONS:
 echo   1. Copy "%KEYSTORE_FILE%" and your passwords into a secure password
 echo      manager or encrypted offline backup immediately.
 echo   2. NEVER commit keystore.properties or *.jks to Git (already gitignored).
-echo   3. Now build your signed Google Play App Bundle:
-echo        gradlew.bat bundleRelease
+echo   3. Now build your signed Release APK:
+echo        gradlew.bat assembleRelease
 echo ========================================================================
 exit /b 0

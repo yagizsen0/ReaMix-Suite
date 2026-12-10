@@ -124,10 +124,9 @@ ReaMix-Suite/
 │   ├── packaging/           # PyInstaller build_exe.bat & Inno Setup ReaMix_Setup.iss
 │   └── tests/               # Python birim testleri
 ├── reaper_script/           # ReaMix_Bridge.lua (v2.6 tek-örnek korumalı REAPER köprü betiği)
-├── branding/                # Ana SVG logo, ikon üretim hattı, ekran görüntüsü ve Play Store varlık betikleri
+├── branding/                # Ana SVG logo, ikon üretim hattı ve ekran görüntüsü betikleri
 ├── docs/                    # GitHub görselleri (docs/images/) ve sürüm notu şablonları
 ├── scripts/                 # Keystore oluşturma ve GitHub Release paketleme betikleri
-├── PLAY_STORE_RELEASE_GUIDE.md
 └── LICENSE                  # GNU General Public License v3.0
 ```
 
@@ -140,9 +139,9 @@ ReaMix-Suite/
 # Debug APK derle -> app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleDebug
 
-# İmzalı Google Play AAB ve Release APK derle (yerel keystore.properties gerektirir)
-# Yerel yükleme anahtarı oluşturmak için scripts/generate_release_keystore.bat (veya .sh) çalıştırın
-./gradlew bundleRelease assembleRelease
+# İmzalı Release APK derle (yerel keystore.properties gerektirir)
+# Yerel imzalama anahtarı oluşturmak için scripts/generate_release_keystore.bat (veya .sh) çalıştırın
+./gradlew assembleRelease
 ```
 *(Windows PowerShell/CMD üzerinde `./gradlew` yerine `gradlew.bat` kullanın.)*
 

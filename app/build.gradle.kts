@@ -90,7 +90,7 @@ android {
     }
 
     packaging {
-        // Mandatory for Google Play 16 KB memory page size alignment of uncompressed native .so libs
+        // Ensures 16 KB memory page size alignment of uncompressed native .so libs on Android 15+
         jniLibs {
             useLegacyPackaging = false
         }

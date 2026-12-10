@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
 
-    <!-- Mark camera hardware optional so Wi-Fi/USB tablets without cameras are supported on Google Play -->
+    <!-- Mark camera hardware optional so Wi-Fi/USB tablets without cameras are fully supported -->
     <uses-feature
         android:name="android.hardware.camera"
         android:required="false" />
