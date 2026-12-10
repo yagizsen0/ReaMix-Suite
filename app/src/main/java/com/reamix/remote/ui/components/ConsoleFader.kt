@@ -27,16 +27,13 @@ import com.reamix.remote.ui.theme.StudioColors
 import kotlin.math.abs
 
 /**
- * Multi-touch capable vertical studio console fader built with Compose Canvas + custom
- * per-pointer event tracking so multiple fingers can adjust multiple faders simultaneously
- * without conflicting with horizontal LazyRow scrolling.
- *
- * Features:
- * - Logarithmic/quartic REAPER-style taper curve via [AudioMath]
- * - Metallic 3D console fader cap with center grip notch
- * - Optional console dB scale markings (+12, +6, 0, -6, -12, -24, -48, -∞)
- * - Double-tap anywhere on the fader to snap cleanly to 0.0 dB unity
- * - Zero-crossing haptic detent feedback
+ * Analog Studio Console 3D Multi-Touch Fader (SSL / Neve / API style):
+ * - Preserves exact multi-touch per-pointer tracking & REAPER logarithmic taper via [AudioMath]
+ * - Recessed dark dust-slot with engraved metallic bevel edges
+ * - Silkscreened dB scale ticks (+12, +6, 0, -6, -12, -24, -48, -∞) with highlighted 0 dB Unity mark
+ * - Sculpted 3D concave console fader cap (brushed graphite/silver on channels; iconic Anodized
+ *   Crimson Red on Master bus) with horizontal grip ridges, white center index line, and cast shadow
+ * - Double-tap anywhere to snap cleanly to 0.0 dB unity + haptic zero-crossing detent
  */
 @Composable
 fun ConsoleFader(
@@ -64,7 +61,7 @@ fun ConsoleFader(
     val labelPaint = remember {
         android.graphics.Paint().apply {
             isAntiAlias = true
-            color = android.graphics.Color.argb(190, 154, 165, 180)
+            color = android.graphics.Color.argb(205, 168, 172, 180)
             textAlign = android.graphics.Paint.Align.RIGHT
             typeface = android.graphics.Typeface.MONOSPACE
         }
@@ -73,7 +70,7 @@ fun ConsoleFader(
     val unityLabelPaint = remember {
         android.graphics.Paint().apply {
             isAntiAlias = true
-            color = android.graphics.Color.argb(245, 0, 229, 255)
+            color = android.graphics.Color.argb(255, 255, 183, 77) // Warm amber silkscreen 0 dB unity
             textAlign = android.graphics.Paint.Align.RIGHT
             typeface = android.graphics.Typeface.create(
                 android.graphics.Typeface.MONOSPACE,
@@ -91,14 +88,13 @@ fun ConsoleFader(
 
                 awaitPointerEventScope {
                     while (true) {
-                        // Wait for a fresh pointer down inside this fader's bounds
                         val downEvent = awaitPointerEvent()
                         val downChange = downEvent.changes.firstOrNull { it.pressed && !it.previousPressed }
                             ?: continue
 
                         val activePointerId: PointerId = downChange.id
                         val heightPx = size.height.toFloat().coerceAtLeast(1f)
-                        val capHeightPx = 38.dp.toPx()
+                        val capHeightPx = 40.dp.toPx()
                         val topPad = capHeightPx / 2f + 4.dp.toPx()
                         val bottomPad = capHeightPx / 2f + 4.dp.toPx()
                         val travelPx = (heightPx - topPad - bottomPad).coerceAtLeast(1f)
@@ -114,11 +110,9 @@ fun ConsoleFader(
                         val currentFaderPos = AudioMath.linearToFaderPos(latestVolume)
                         val currentCapCenterY = posToY(currentFaderPos)
 
-                        // Preserve grab offset if touching near the cap to prevent sudden jumps
                         val grabbedCap = abs(downPos.y - currentCapCenterY) <= capHeightPx * 0.85f
                         val grabOffsetY = if (grabbedCap) downPos.y - currentCapCenterY else 0f
 
-                        // Consume down so parent LazyRow does not intercept multi-touch fader drags
                         downChange.consume()
 
                         var lastPos = currentFaderPos
@@ -127,7 +121,6 @@ fun ConsoleFader(
                         var dragStarted = false
                         val zeroPos = AudioMath.ZERO_DB_FADER_POS
 
-                        // Track this specific pointer ID until lifted
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == activePointerId } ?: break
@@ -151,7 +144,6 @@ fun ConsoleFader(
                                 val targetY = change.position.y - grabOffsetY
                                 val newPos = yToPos(targetY)
 
-                                // Subtle haptic tick when crossing 0.0 dB unity
                                 if (latestHaptic) {
                                     val crossedZero = (lastPos < zeroPos && newPos >= zeroPos) ||
                                         (lastPos > zeroPos && newPos <= zeroPos)
@@ -170,7 +162,6 @@ fun ConsoleFader(
                             isDragging = false
                             latestOnDragEnd(latestLinear)
                         } else {
-                            // Tap or double-tap detection
                             val now = System.currentTimeMillis()
                             val isDoubleTap = (now - lastTapTimeMs) <= 300L &&
                                 (downPos - lastTapPos).getDistance() <= 36.dp.toPx()
@@ -192,8 +183,8 @@ fun ConsoleFader(
     ) {
         val w = size.width
         val h = size.height
-        val capHeight = 38.dp.toPx().coerceAtMost(h * 0.24f)
-        val capWidth = 28.dp.toPx().coerceAtMost(if (showDbScale) w * 0.56f else w * 0.80f)
+        val capHeight = 40.dp.toPx().coerceAtMost(h * 0.25f)
+        val capWidth = 29.dp.toPx().coerceAtMost(if (showDbScale) w * 0.56f else w * 0.80f)
         val topPad = capHeight / 2f + 4.dp.toPx()
         val bottomPad = capHeight / 2f + 4.dp.toPx()
         val travel = (h - topPad - bottomPad).coerceAtLeast(1f)
@@ -209,24 +200,38 @@ fun ConsoleFader(
         val faderPos = AudioMath.linearToFaderPos(linearVolume)
         val capCenterY = posToY(faderPos)
 
-        // 1. Scale ticks and dB labels
+        // 1. Engraved silkscreen dB scale ticks (left labels + subtle right mirror ticks)
+        val unityHighlightColor = StudioColors.LedAmber
         if (showDbScale) {
-            labelPaint.textSize = 8.5.dp.toPx()
-            unityLabelPaint.textSize = 9.dp.toPx()
-            val tickRightX = slotCenterX - capWidth / 2f - 2.dp.toPx()
+            labelPaint.textSize = 8.2.dp.toPx()
+            unityLabelPaint.textSize = 8.8.dp.toPx()
+            val tickRightX = slotCenterX - capWidth / 2f - 1.5.dp.toPx()
+            val mirrorLeftX = slotCenterX + capWidth / 2f + 1.5.dp.toPx()
 
             AudioMath.FADER_SCALE_MARKS_DB.forEach { (db, text) ->
                 val markPos = if (db == Float.NEGATIVE_INFINITY) 0f else AudioMath.dbToFaderPos(db)
                 val y = posToY(markPos)
                 val isUnity = db == 0f
-                val tickLen = if (isUnity) 6.dp.toPx() else 3.5.dp.toPx()
+                val tickLen = if (isUnity) 6.5.dp.toPx() else 3.5.dp.toPx()
+                val tickColor = if (isUnity) unityHighlightColor else StudioColors.TextSecondary.copy(alpha = 0.58f)
+                val stroke = if (isUnity) 1.6.dp.toPx() else 0.9.dp.toPx()
 
+                // Left scale tick
                 drawLine(
-                    color = if (isUnity) accentColor else StudioColors.TextMuted.copy(alpha = 0.65f),
+                    color = tickColor,
                     start = Offset(tickRightX - tickLen, y),
                     end = Offset(tickRightX, y),
-                    strokeWidth = if (isUnity) 1.5.dp.toPx() else 1.dp.toPx()
+                    strokeWidth = stroke
                 )
+                // Right matching mirror tick if space permits
+                if (mirrorLeftX + 3.dp.toPx() < w) {
+                    drawLine(
+                        color = tickColor.copy(alpha = if (isUnity) 0.9f else 0.42f),
+                        start = Offset(mirrorLeftX, y),
+                        end = Offset((mirrorLeftX + (if (isUnity) 4.dp.toPx() else 2.5.dp.toPx())).coerceAtMost(w - 1f), y),
+                        strokeWidth = stroke
+                    )
+                }
 
                 val paint = if (isUnity) unityLabelPaint else labelPaint
                 val textY = y + paint.textSize * 0.34f
@@ -239,62 +244,92 @@ fun ConsoleFader(
             }
         }
 
-        // 2. Unity 0 dB hairline across slot
+        // 2. Unity 0 dB silkscreen reference bar across the fader bay
         val unityY = posToY(AudioMath.ZERO_DB_FADER_POS)
         drawLine(
-            color = accentColor.copy(alpha = 0.45f),
+            color = unityHighlightColor.copy(alpha = 0.55f),
             start = Offset(slotCenterX - capWidth * 0.56f, unityY),
             end = Offset(slotCenterX + capWidth * 0.56f, unityY),
-            strokeWidth = 1.2.dp.toPx()
+            strokeWidth = 1.4.dp.toPx()
         )
 
-        // 3. Recessed fader slot track
-        val slotWidth = 5.dp.toPx()
-        val slotRectTop = topPad - 4.dp.toPx()
-        val slotRectHeight = travel + 8.dp.toPx()
+        // 3. Recessed dark vertical dust-slot with engraved metallic bevel lip
+        val slotWidth = 6.dp.toPx()
+        val slotRectTop = topPad - 5.dp.toPx()
+        val slotRectHeight = travel + 10.dp.toPx()
+        val slotCorner = CornerRadius(3.dp.toPx(), 3.dp.toPx())
 
+        // Outer metallic bevel bezel around dust slot
         drawRoundRect(
-            color = StudioColors.RecessedSlot,
+            color = StudioColors.SurfaceHighlight.copy(alpha = 0.7f),
+            topLeft = Offset(slotCenterX - slotWidth / 2f - 1.dp.toPx(), slotRectTop - 1.dp.toPx()),
+            size = Size(slotWidth + 2.dp.toPx(), slotRectHeight + 2.dp.toPx()),
+            cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+        )
+        // Deep black felt/rubber dust slot interior
+        drawRoundRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color(0xFF040506), StudioColors.RecessedSlot, Color(0xFF121418)),
+                startX = slotCenterX - slotWidth / 2f,
+                endX = slotCenterX + slotWidth / 2f
+            ),
             topLeft = Offset(slotCenterX - slotWidth / 2f, slotRectTop),
             size = Size(slotWidth, slotRectHeight),
-            cornerRadius = CornerRadius(slotWidth / 2f, slotWidth / 2f)
+            cornerRadius = slotCorner
+        )
+        // Center felt slit line
+        drawLine(
+            color = Color(0xFF020203),
+            start = Offset(slotCenterX, slotRectTop + 3.dp.toPx()),
+            end = Offset(slotCenterX, slotRectTop + slotRectHeight - 3.dp.toPx()),
+            strokeWidth = 1.5.dp.toPx()
         )
 
-        // Subtle illuminated fill below fader cap
-        val fillTop = capCenterY.coerceIn(slotRectTop, slotRectTop + slotRectHeight)
-        val fillHeight = (slotRectTop + slotRectHeight - fillTop).coerceAtLeast(0f)
-        if (fillHeight > 1f) {
-            drawRoundRect(
-                color = if (isDragging) accentColor.copy(alpha = 0.75f) else accentColor.copy(alpha = 0.35f),
-                topLeft = Offset(slotCenterX - slotWidth / 2f + 1.dp.toPx(), fillTop),
-                size = Size((slotWidth - 2.dp.toPx()).coerceAtLeast(1f), fillHeight),
-                cornerRadius = CornerRadius(slotWidth / 2f, slotWidth / 2f)
-            )
+        // Subtle warm track-guide glow below cap when actively dragging
+        if (isDragging) {
+            val fillTop = capCenterY.coerceIn(slotRectTop, slotRectTop + slotRectHeight)
+            val fillHeight = (slotRectTop + slotRectHeight - fillTop).coerceAtLeast(0f)
+            if (fillHeight > 1f) {
+                drawRoundRect(
+                    color = accentColor.copy(alpha = 0.55f),
+                    topLeft = Offset(slotCenterX - 1.2.dp.toPx(), fillTop),
+                    size = Size(2.4.dp.toPx(), fillHeight),
+                    cornerRadius = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+                )
+            }
         }
 
-        // 4. Realistic 3D beveled metallic console fader cap
+        // 4. Sculpted 3D Concave Console Fader Cap (SSL/Neve graphite-silver or Master Anodized Crimson Red)
         val capLeft = slotCenterX - capWidth / 2f
         val capTop = capCenterY - capHeight / 2f
-        val capCorner = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+        val capCorner = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
 
-        // Drop shadow
+        // Soft downward cast shadow onto brushed faceplate
         drawRoundRect(
-            color = Color.Black.copy(alpha = 0.55f),
-            topLeft = Offset(capLeft, capTop + 2.5.dp.toPx()),
+            color = Color.Black.copy(alpha = 0.32f),
+            topLeft = Offset(capLeft - 1.dp.toPx(), capTop + 5.dp.toPx()),
+            size = Size(capWidth + 2.dp.toPx(), capHeight + 1.dp.toPx()),
+            cornerRadius = CornerRadius(4.5.dp.toPx(), 4.5.dp.toPx())
+        )
+        drawRoundRect(
+            color = Color.Black.copy(alpha = 0.62f),
+            topLeft = Offset(capLeft, capTop + 2.8.dp.toPx()),
             size = Size(capWidth, capHeight),
             cornerRadius = capCorner
         )
 
+        // Tapered concave body gradient (bright upper lip -> concave dark valley -> lower lip)
         val capBrush = if (isMaster) {
             Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.00f to Color(0xFFFFE082),
-                    0.18f to Color(0xFFD4AF37),
-                    0.46f to Color(0xFF9C7D22),
-                    0.50f to Color(0xFF3E3210),
-                    0.54f to Color(0xFFAF8E2A),
-                    0.85f to Color(0xFFE5C453),
-                    1.00f to Color(0xFF705814)
+                    0.00f to StudioColors.MasterCapTop,
+                    0.12f to Color(0xFFE53935),
+                    0.34f to StudioColors.MasterCapBody,
+                    0.48f to StudioColors.MasterCapWaist,
+                    0.52f to Color(0xFF4A0808),
+                    0.66f to StudioColors.MasterCapBody,
+                    0.88f to Color(0xFFE53935),
+                    1.00f to StudioColors.MasterCapShadow
                 ),
                 startY = capTop,
                 endY = capTop + capHeight
@@ -303,12 +338,13 @@ fun ConsoleFader(
             Brush.verticalGradient(
                 colorStops = arrayOf(
                     0.00f to StudioColors.FaderCapTop,
-                    0.16f to StudioColors.FaderCapBody,
-                    0.46f to StudioColors.FaderCapShadow,
-                    0.50f to StudioColors.FaderCapNotch,
-                    0.54f to StudioColors.FaderCapShadow,
-                    0.86f to StudioColors.FaderCapBody,
-                    1.00f to Color(0xFF3E4552)
+                    0.12f to Color(0xFFB5B9C0),
+                    0.35f to StudioColors.FaderCapBody,
+                    0.48f to StudioColors.FaderCapShadow,
+                    0.52f to StudioColors.FaderCapNotch,
+                    0.65f to StudioColors.FaderCapShadow,
+                    0.86f to Color(0xFFA9AEB7),
+                    1.00f to Color(0xFF343840)
                 ),
                 startY = capTop,
                 endY = capTop + capHeight
@@ -322,21 +358,59 @@ fun ConsoleFader(
             cornerRadius = capCorner
         )
 
-        // Cap outer border (glows cyan when actively dragged)
+        // Subtle side metallic chamfer shading (gives physical 3D molded width)
+        drawLine(
+            color = Color.White.copy(alpha = 0.24f),
+            start = Offset(capLeft + 1.dp.toPx(), capTop + 2.dp.toPx()),
+            end = Offset(capLeft + 1.dp.toPx(), capTop + capHeight - 2.dp.toPx()),
+            strokeWidth = 1.dp.toPx()
+        )
+        drawLine(
+            color = Color.Black.copy(alpha = 0.38f),
+            start = Offset(capLeft + capWidth - 1.dp.toPx(), capTop + 2.dp.toPx()),
+            end = Offset(capLeft + capWidth - 1.dp.toPx(), capTop + capHeight - 2.dp.toPx()),
+            strokeWidth = 1.dp.toPx()
+        )
+
+        // Tactile horizontal grip ridges on upper and lower concave ramps
+        val ridgeOffsets = floatArrayOf(0.18f, 0.27f, 0.73f, 0.82f)
+        for (frac in ridgeOffsets) {
+            val ry = capTop + capHeight * frac
+            drawLine(
+                color = Color.Black.copy(alpha = 0.28f),
+                start = Offset(capLeft + 3.dp.toPx(), ry),
+                end = Offset(capLeft + capWidth - 3.dp.toPx(), ry),
+                strokeWidth = 0.9.dp.toPx()
+            )
+            drawLine(
+                color = Color.White.copy(alpha = 0.14f),
+                start = Offset(capLeft + 3.dp.toPx(), ry + 0.9.dp.toPx()),
+                end = Offset(capLeft + capWidth - 3.dp.toPx(), ry + 0.9.dp.toPx()),
+                strokeWidth = 0.7.dp.toPx()
+            )
+        }
+
+        // Crisp cap outer bezel (highlights softly when actively dragged)
         drawRoundRect(
-            color = if (isDragging) accentColor else Color.White.copy(alpha = 0.22f),
+            color = if (isDragging) accentColor else Color.White.copy(alpha = 0.20f),
             topLeft = Offset(capLeft, capTop),
             size = Size(capWidth, capHeight),
             cornerRadius = capCorner,
             style = Stroke(width = if (isDragging) 1.5.dp.toPx() else 0.8.dp.toPx())
         )
 
-        // Center indicator notch line on fader cap
-        val notchColor = if (isDragging) accentColor else Color(0xFF0E1117)
+        // Crisp off-white silkscreen center index line across the concave waist
+        val indexLineColor = if (isDragging) accentColor else Color(0xFFF5F2EA)
         drawLine(
-            color = notchColor,
-            start = Offset(capLeft + 2.dp.toPx(), capCenterY),
-            end = Offset(capLeft + capWidth - 2.dp.toPx(), capCenterY),
+            color = Color.Black.copy(alpha = 0.55f),
+            start = Offset(capLeft + 1.5.dp.toPx(), capCenterY + 1.dp.toPx()),
+            end = Offset(capLeft + capWidth - 1.5.dp.toPx(), capCenterY + 1.dp.toPx()),
+            strokeWidth = 2.dp.toPx()
+        )
+        drawLine(
+            color = indexLineColor,
+            start = Offset(capLeft + 1.5.dp.toPx(), capCenterY),
+            end = Offset(capLeft + capWidth - 1.5.dp.toPx(), capCenterY),
             strokeWidth = 2.dp.toPx()
         )
     }

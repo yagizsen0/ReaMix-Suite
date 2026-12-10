@@ -52,7 +52,9 @@ import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.AudioMath
 import com.reamix.remote.data.model.ReaperMarker
 import com.reamix.remote.data.model.ReaperRegion
+import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.brushedAluminumSurface
 
 /**
  * Markers & Regions Navigation Bottom Sheet with two tabs (Markers / Regions),
@@ -90,16 +92,21 @@ fun MarkersRegionsSheet(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Drawer Header
+            // Brushed Rack Drawer Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .brushedAluminumSurface(cornerRadius = 7.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                RackHexScrew(size = 6.dp)
+                Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "PROJECT NAVIGATION",
-                        color = StudioColors.TextSecondary,
-                        fontSize = 10.sp,
+                        color = StudioColors.LedAmber,
+                        fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
                     )

@@ -93,7 +93,9 @@ import com.reamix.remote.R
 import com.reamix.remote.data.model.AppSettings
 import com.reamix.remote.data.model.ConnectionProfile
 import com.reamix.remote.data.model.ConnectionTestResult
+import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.brushedAluminumSurface
 import com.reamix.remote.viewmodel.MixerUiState
 import com.reamix.remote.viewmodel.MixerViewModel
 import java.util.UUID
@@ -158,15 +160,15 @@ fun ConnectionSettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Top Header Bar
+        // Top Brushed-Aluminum Rack Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(StudioColors.ChannelStrip)
-                .border(1.dp, StudioColors.Border)
+                .brushedAluminumSurface(cornerRadius = 0.dp)
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            RackHexScrew(size = 7.dp)
             IconButton(onClick = viewModel::openMixerScreen) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -191,12 +193,13 @@ fun ConnectionSettingsScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "ReaMix Remote  •  REAPER LAN WebRC",
-                    color = StudioColors.TextSecondary,
+                    text = "ReaMix Remote  •  Analog Console & REAPER WebRC",
+                    color = StudioColors.LedAmber,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )
             }
+            RackHexScrew(size = 7.dp)
         }
 
         // Scrollable Content (2 columns on Landscape/Tablet, 1 column on Portrait)
@@ -1505,19 +1508,26 @@ private fun StudioCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(StudioColors.ChannelStrip)
-            .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
+            .brushedAluminumSurface(cornerRadius = 8.dp)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = title,
-            color = StudioColors.TextSecondary,
-            fontSize = 11.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = title,
+                color = StudioColors.LedAmber,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.7.sp
+            )
+            RackHexScrew(size = 6.dp)
+        }
+        HorizontalDivider(color = StudioColors.OuterShadow.copy(alpha = 0.8f))
         content()
     }
 }

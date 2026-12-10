@@ -1,9 +1,9 @@
 """
-Pixel-Accurate High-Resolution Android UI Screenshot Renderer for ReaMix Remote.
+Pixel-Accurate High-Resolution Android UI Screenshot Renderer for ReaMix Remote v2.0.0.
 
-Faithfully renders the exact Kotlin Jetpack Compose dark studio console screens
-using the identical StudioColors palette (#111318, #1B1F27, #262C36, #00E5FF, #00E676,
-#FFB300, #E53935, #FF1744) and exact RBJ EQ biquad transfer math from EqMath.kt:
+Faithfully renders the v2.0.0 Analog Studio Mixing Console (SSL / Neve / API hardware aesthetic)
+using the exact StudioColors palette from ui/theme/Theme.kt & ui/theme/AnalogHardware.kt
+and exact RBJ EQ biquad transfer math from EqMath.kt:
   - android-mixer.png
   - android-reaeq.png
   - android-timeline.png
@@ -29,28 +29,48 @@ from PyQt6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QRadialGradient,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = REPO_ROOT / "branding" / "screenshots"
+DOCS_IMG_DIR = REPO_ROOT / "docs" / "images"
 WEB_SHOTS_DIR = (
     REPO_ROOT.parent / "biberzahi-portfolio" / "public" / "images" / "projects" / "screenshots"
 )
 
-# Exact StudioColors palette from ui/theme/Theme.kt
-BG = QColor("#111318")
-STRIP = QColor("#1B1F27")
-ELEV = QColor("#262C36")
-SLOT = QColor("#0E1116")
-BORDER = QColor("#323B49")
-TXT_PRI = QColor("#ECEFF4")
-TXT_SEC = QColor("#9AA6B8")
-TXT_MUT = QColor("#677387")
-CYAN = QColor("#00E5FF")
+# Exact v2.0.0 Analog Studio Console Palette (ui/theme/Theme.kt)
+BG = QColor("#14161A")
+CHASSIS_HI = QColor("#2D3138")
+CHASSIS_MID = QColor("#22252A")
+STRIP = QColor("#1A1D21")
+MASTER_WELL = QColor("#1F2228")
+ELEV = QColor("#262A31")
+BORDER = QColor("#343942")
+OUTER_SHADOW = QColor("#0B0C0E")
+SLOT = QColor("#090A0C")
+
+WALNUT_HI = QColor("#5D3824")
+WALNUT_MID = QColor("#4A2C1D")
+WALNUT_DARK = QColor("#2E1910")
+WALNUT_EDGE = QColor("#1C0E08")
+BRASS = QColor("#8B6B3F")
+
+TXT_PRI = QColor("#E6E2D8")
+TXT_SEC = QColor("#A8ACB4")
+TXT_MUT = QColor("#6E737D")
+
+CYAN = QColor("#29B6F6")
+PHOSPHOR = QColor("#26E5C8")
 GREEN = QColor("#00E676")
 AMBER = QColor("#FFB300")
+LED_AMBER = QColor("#FFB74D")
 RED = QColor("#E53935")
 CRIMSON = QColor("#FF1744")
+
+METER_GREEN_OFF = QColor("#1A261E")
+METER_YELLOW_OFF = QColor("#292416")
+METER_RED_OFF = QColor("#2B1618")
 
 
 def font(size: int, bold: bool = False, mono: bool = False) -> QFont:
@@ -65,7 +85,7 @@ def draw_rounded_box(
     radius: float,
     fill: QColor | QBrush,
     border: QColor | None = None,
-    border_w: float = 1.5,
+    border_w: float = 1.4,
 ) -> None:
     p.setBrush(QBrush(fill) if isinstance(fill, QColor) else fill)
     if border is not None:
@@ -75,116 +95,538 @@ def draw_rounded_box(
     p.drawRoundedRect(rect, radius, radius)
 
 
-def draw_top_transport_bar(
+def draw_brushed_metal(
+    p: QPainter,
+    rect: QRectF,
+    radius: float = 7.0,
+    top_col: QColor = CHASSIS_HI,
+    mid_col: QColor = CHASSIS_MID,
+    bot_col: QColor = STRIP,
+    accent_border: QColor | None = None,
+) -> None:
+    grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+    grad.setColorAt(0.0, top_col)
+    grad.setColorAt(0.28, mid_col)
+    grad.setColorAt(1.0, bot_col)
+    draw_rounded_box(p, rect, radius, QBrush(grad))
+
+    # Subtle brushed aluminum horizontal sheen
+    p.save()
+    clip_path = QPainterPath()
+    clip_path.addRoundedRect(rect, radius, radius)
+    p.setClipPath(clip_path)
+    p.setPen(QPen(QColor(255, 255, 255, 5), 1.0))
+    y = rect.top() + 3.0
+    step = 6.0
+    while y < rect.bottom():
+        p.drawLine(QPointF(rect.left() + 1, y), QPointF(rect.right() - 1, y))
+        y += step
+    p.restore()
+
+    # Engraved top metallic highlight & bottom outer shadow
+    hi_col = QColor(accent_border if accent_border is not None else BORDER)
+    hi_col.setAlpha(215 if accent_border is not None else 185)
+    p.setPen(QPen(hi_col, 1.2))
+    p.drawLine(QPointF(rect.left() + radius, rect.top() + 0.8), QPointF(rect.right() - radius, rect.top() + 0.8))
+
+    p.setPen(QPen(QColor(11, 12, 14, 235), 1.5))
+    p.drawLine(QPointF(rect.left() + radius, rect.bottom() - 0.8), QPointF(rect.right() - radius, rect.bottom() - 0.8))
+
+    # Outer metallic seam
+    bdr = accent_border if accent_border is not None else QColor(52, 57, 66, 200)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(bdr, 1.8 if accent_border is not None else 1.1))
+    p.drawRoundedRect(rect, radius, radius)
+
+
+def draw_recessed_glass(
+    p: QPainter,
+    rect: QRectF,
+    radius: float = 5.5,
+    border: QColor = BORDER,
+    border_w: float = 1.2,
+) -> None:
+    grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+    grad.setColorAt(0.0, QColor("#050608"))
+    grad.setColorAt(0.55, SLOT)
+    grad.setColorAt(1.0, QColor("#101318"))
+    draw_rounded_box(p, rect, radius, QBrush(grad), border, border_w)
+    # Subtle glass top reflection
+    p.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
+    p.drawLine(QPointF(rect.left() + radius, rect.top() + 2.0), QPointF(rect.right() - radius, rect.top() + 2.0))
+
+
+def draw_walnut_cheek(p: QPainter, rect: QRectF, is_left: bool) -> None:
+    grad = QLinearGradient(rect.left(), rect.top(), rect.right(), rect.top())
+    if is_left:
+        grad.setColorAt(0.00, WALNUT_EDGE)
+        grad.setColorAt(0.32, WALNUT_HI)
+        grad.setColorAt(0.72, WALNUT_MID)
+        grad.setColorAt(0.92, WALNUT_DARK)
+        grad.setColorAt(1.00, OUTER_SHADOW)
+    else:
+        grad.setColorAt(0.00, OUTER_SHADOW)
+        grad.setColorAt(0.08, WALNUT_DARK)
+        grad.setColorAt(0.28, WALNUT_MID)
+        grad.setColorAt(0.68, WALNUT_HI)
+        grad.setColorAt(1.00, WALNUT_EDGE)
+    p.setBrush(QBrush(grad))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawRect(rect)
+
+    # Organic vertical woodgrain lines
+    for idx, frac in enumerate((0.22, 0.44, 0.63, 0.81)):
+        gx = rect.left() + rect.width() * frac
+        col = QColor(28, 14, 8, 115) if idx % 2 == 0 else QColor(139, 107, 63, 45)
+        p.setPen(QPen(col, 1.1))
+        p.drawLine(QPointF(gx, rect.top()), QPointF(gx, rect.bottom()))
+
+    # Inner brass-tinted bevel seam
+    seam_x = rect.right() - 1.0 if is_left else rect.left() + 1.0
+    p.setPen(QPen(QColor(139, 107, 63, 95), 1.2))
+    p.drawLine(QPointF(seam_x, rect.top()), QPointF(seam_x, rect.bottom()))
+
+
+def draw_hex_screw(p: QPainter, cx: float, cy: float, r: float = 4.5) -> None:
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(OUTER_SHADOW))
+    p.drawEllipse(QPointF(cx, cy), r, r)
+    grad = QLinearGradient(cx - r, cy - r, cx + r, cy + r)
+    grad.setColorAt(0.0, QColor("#747A86"))
+    grad.setColorAt(1.0, QColor("#2A2E35"))
+    p.setBrush(QBrush(grad))
+    p.drawEllipse(QPointF(cx, cy), r * 0.86, r * 0.86)
+    p.setBrush(QBrush(QColor("#14161A")))
+    p.drawEllipse(QPointF(cx, cy), r * 0.36, r * 0.36)
+    p.setPen(QPen(QColor("#090A0C"), 1.2))
+    p.drawLine(QPointF(cx - r * 0.44, cy - r * 0.44), QPointF(cx + r * 0.44, cy + r * 0.44))
+
+
+def draw_led_dot(p: QPainter, cx: float, cy: float, r: float, color: QColor, is_lit: bool) -> None:
+    p.setPen(Qt.PenStyle.NoPen)
+    if is_lit:
+        glow = QRadialGradient(cx, cy, r * 2.4)
+        gcol = QColor(color)
+        gcol.setAlpha(155)
+        glow.setColorAt(0.0, gcol)
+        glow.setColorAt(1.0, QColor(color.red(), color.green(), color.blue(), 0))
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QPointF(cx, cy), r * 2.4, r * 2.4)
+        p.setBrush(QBrush(OUTER_SHADOW))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+        p.setBrush(QBrush(color))
+        p.drawEllipse(QPointF(cx, cy), r * 0.78, r * 0.78)
+        p.setBrush(QBrush(QColor(255, 255, 255, 185)))
+        p.drawEllipse(QPointF(cx - r * 0.25, cy - r * 0.25), r * 0.28, r * 0.28)
+    else:
+        p.setBrush(QBrush(OUTER_SHADOW))
+        p.drawEllipse(QPointF(cx, cy), r, r)
+        dim = QColor(color)
+        dim.setAlpha(48)
+        p.setBrush(QBrush(dim))
+        p.drawEllipse(QPointF(cx, cy), r * 0.76, r * 0.76)
+
+
+def draw_backlit_btn(
+    p: QPainter,
+    rect: QRectF,
+    label: str,
+    is_active: bool,
+    active_col: QColor,
+    font_size: int = 10,
+    inactive_text_col: QColor | None = None,
+    inactive_border_col: QColor | None = None,
+) -> None:
+    if is_active:
+        # Soft radial halo around lit SSL cap
+        halo = QColor(active_col)
+        halo.setAlpha(74)
+        draw_rounded_box(p, rect.adjusted(-2.2, -2.2, 2.2, 2.2), 6.5, halo)
+        grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+        top_lit = QColor(
+            min(255, active_col.red() + 72),
+            min(255, active_col.green() + 72),
+            min(255, active_col.blue() + 72),
+        )
+        bot_lit = QColor(
+            int(active_col.red() * 0.72),
+            int(active_col.green() * 0.72),
+            int(active_col.blue() * 0.72),
+        )
+        grad.setColorAt(0.0, top_lit)
+        grad.setColorAt(0.24, active_col)
+        grad.setColorAt(1.0, bot_lit)
+        draw_rounded_box(p, rect, 4.5, QBrush(grad), active_col, 1.3)
+        p.setPen(QColor("#0A0B0E"))
+    else:
+        grad = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+        grad.setColorAt(0.0, QColor("#2D3138"))
+        grad.setColorAt(0.5, QColor("#21242A"))
+        grad.setColorAt(1.0, QColor("#16181C"))
+        draw_rounded_box(
+            p,
+            rect,
+            4.5,
+            QBrush(grad),
+            inactive_border_col if inactive_border_col is not None else BORDER,
+            1.25 if inactive_border_col is not None else 1.1,
+        )
+        p.setPen(inactive_text_col if inactive_text_col is not None else TXT_SEC)
+
+    p.setFont(font(font_size, True, True))
+    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+
+
+def draw_rotary_pan_knob(
+    p: QPainter,
+    cx: float,
+    cy: float,
+    radius: float,
+    pan: float,
+    accent: QColor,
+) -> None:
+    # 11 silkscreen radial ticks (-135° .. +135°)
+    for i in range(-5, 6):
+        deg = -90.0 + i * 27.0
+        rad = math.radians(deg)
+        is_major = i in (-5, 0, 5)
+        r_in = radius + 2.5
+        r_out = radius + (6.8 if is_major else 4.5)
+        tick_col = LED_AMBER if i == 0 else (TXT_SEC if is_major else TXT_MUT)
+        p.setPen(QPen(tick_col, 1.8 if i == 0 else 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(
+            QPointF(cx + math.cos(rad) * r_in, cy + math.sin(rad) * r_in),
+            QPointF(cx + math.cos(rad) * r_out, cy + math.sin(rad) * r_out),
+        )
+
+    # Center-out active LED arc
+    if abs(pan) >= 0.02:
+        arc_r = radius + 3.5
+        arc_rect = QRectF(cx - arc_r, cy - arc_r, arc_r * 2, arc_r * 2)
+        p.setPen(QPen(accent, 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        # Qt drawArc uses 1/16 degree CCW from 3 o'clock (90° = 12 o'clock)
+        p.drawArc(arc_rect, int(90 * 16), int(-pan * 135.0 * 16))
+
+    # Drop shadow
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(QColor(0, 0, 0, 145)))
+    p.drawEllipse(QPointF(cx, cy + 2.2), radius * 1.03, radius * 1.03)
+
+    # Knurled dark outer skirt
+    skirt_grad = QLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius)
+    skirt_grad.setColorAt(0.0, QColor("#30353E"))
+    skirt_grad.setColorAt(1.0, QColor("#121418"))
+    p.setBrush(QBrush(skirt_grad))
+    p.drawEllipse(QPointF(cx, cy), radius, radius)
+
+    # Fine knurling notches
+    p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+    for k in range(18):
+        ang = math.radians(k * 20.0)
+        p.drawLine(
+            QPointF(cx + math.cos(ang) * (radius * 0.80), cy + math.sin(ang) * (radius * 0.80)),
+            QPointF(cx + math.cos(ang) * (radius * 0.96), cy + math.sin(ang) * (radius * 0.96)),
+        )
+
+    # Brushed metallic center cap
+    cap_r = radius * 0.72
+    cap_grad = QLinearGradient(cx, cy - cap_r, cx, cy + cap_r)
+    cap_grad.setColorAt(0.0, QColor("#535A67"))
+    cap_grad.setColorAt(1.0, QColor("#21252D"))
+    p.setBrush(QBrush(cap_grad))
+    p.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
+    p.drawEllipse(QPointF(cx, cy), cap_r, cap_r)
+
+    # Crisp white pointer line
+    ptr_rad = math.radians(-90.0 + pan * 135.0)
+    p.setPen(QPen(QColor("#F4F1EA"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(
+        QPointF(cx + math.cos(ptr_rad) * (cap_r * 0.24), cy + math.sin(ptr_rad) * (cap_r * 0.24)),
+        QPointF(cx + math.cos(ptr_rad) * (radius * 0.92), cy + math.sin(ptr_rad) * (radius * 0.92)),
+    )
+
+
+def draw_top_meter_bridge(
     p: QPainter,
     width: int,
     active_mode: str = "MIXER",
     timecode: str = "01:42.385",
     bars_beats: str = "BAR 44.3.00",
 ) -> None:
-    """Renders exact TopTransportBar matching TopTransportBar.kt."""
-    draw_rounded_box(p, QRectF(0, 0, width, 74), 0, STRIP)
-    p.setPen(QPen(BORDER, 1.5))
-    p.drawLine(0, 74, width, 74)
+    """Renders v2.0.0 Brushed-Aluminum Console Meter Bridge matching TransportBar.kt."""
+    bar_h = 78.0
+    draw_brushed_metal(p, QRectF(0, 0, width, bar_h), 0.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    # Bottom metallic console lip
+    p.setPen(QPen(OUTER_SHADOW, 2.2))
+    p.drawLine(0, int(bar_h), width, int(bar_h))
 
-    # Connection badge (USB • 3 ms)
-    draw_rounded_box(p, QRectF(16, 15, 134, 44), 8, QColor(0, 229, 255, 38), CYAN, 1.6)
-    p.setBrush(QBrush(GREEN))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(QPointF(32, 37), 5, 5)
+    # Corner Rack Hex Screws
+    draw_hex_screw(p, 10, 10, 4.0)
+    draw_hex_screw(p, 10, bar_h - 10, 4.0)
+    draw_hex_screw(p, width - 10, 10, 4.0)
+    draw_hex_screw(p, width - 10, bar_h - 10, 4.0)
+
+    # Connection hardware status badge (USB • 3 ms)
+    draw_recessed_glass(p, QRectF(22, 16, 134, 46), 6.0, CYAN, 1.4)
+    draw_led_dot(p, 38, 39, 5.2, GREEN, True)
     p.setPen(CYAN)
     p.setFont(font(11, True, True))
-    p.drawText(QRectF(44, 15, 102, 44), Qt.AlignmentFlag.AlignVCenter, "USB • 3 ms")
+    p.drawText(QRectF(50, 16, 102, 46), Qt.AlignmentFlag.AlignVCenter, "USB • 3 ms")
 
-    # Mode switcher (Mixer | Timeline)
-    draw_rounded_box(p, QRectF(162, 15, 184, 44), 8, SLOT, BORDER, 1.2)
+    # Rack-mount Mode Switcher (MIXER | TIMELINE)
+    draw_recessed_glass(p, QRectF(168, 16, 186, 46), 6.0, BORDER, 1.2)
     m_active = active_mode == "MIXER"
-    if m_active:
-        draw_rounded_box(p, QRectF(166, 19, 86, 36), 6, QColor(0, 229, 255, 52), CYAN, 1.2)
-    else:
-        draw_rounded_box(p, QRectF(256, 19, 86, 36), 6, QColor(0, 229, 255, 52), CYAN, 1.2)
-    p.setFont(font(11, True, True))
-    p.setPen(CYAN if m_active else TXT_SEC)
-    p.drawText(QRectF(166, 19, 86, 36), Qt.AlignmentFlag.AlignCenter, "Mixer")
-    p.setPen(CYAN if not m_active else TXT_SEC)
-    p.drawText(QRectF(256, 19, 86, 36), Qt.AlignmentFlag.AlignCenter, "Timeline")
+    draw_backlit_btn(p, QRectF(173, 21, 86, 36), "MIXER", m_active, CYAN, 10)
+    draw_backlit_btn(p, QRectF(263, 21, 86, 36), "TIMELINE", not m_active, CYAN, 10)
 
-    # Digital Timecode (MM:SS.mmm primary + Bars.Beats secondary)
-    draw_rounded_box(p, QRectF(360, 12, 194, 50), 8, SLOT, BORDER, 1.2)
-    p.setPen(CYAN)
-    p.setFont(font(15, True, True))
-    p.drawText(QRectF(368, 13, 178, 28), Qt.AlignmentFlag.AlignCenter, timecode)
-    p.setPen(TXT_SEC)
+    # Smoked-Glass Meter Bridge Timecode Display (Warm Amber / Emerald LED)
+    draw_recessed_glass(p, QRectF(368, 12, 200, 54), 7.0, BORDER, 1.4)
+    p.setPen(GREEN if active_mode == "MIXER" else LED_AMBER)
+    p.setFont(font(16, True, True))
+    p.drawText(QRectF(374, 14, 188, 30), Qt.AlignmentFlag.AlignCenter, timecode)
+    p.setPen(QColor(255, 183, 77, 195))
     p.setFont(font(9, True, True))
-    p.drawText(QRectF(368, 41, 178, 18), Qt.AlignmentFlag.AlignCenter, bars_beats)
+    p.drawText(QRectF(374, 44, 188, 18), Qt.AlignmentFlag.AlignCenter, bars_beats)
 
-    # Transport buttons: Start, Play (green), Pause, Stop, Rec, RPT, CLK (crisp vector shapes)
+    # Chunky Tape-Machine Hardware Transport Keys with Individual Round LED Dots
     btns = [
-        ("START", False, ELEV, TXT_PRI),
-        ("PLAY", True, QColor(0, 230, 118, 56), GREEN),
-        ("PAUSE", False, ELEV, TXT_PRI),
-        ("STOP", False, ELEV, TXT_PRI),
-        ("REC", False, ELEV, CRIMSON),
-        ("RPT", True, QColor(0, 229, 255, 45), CYAN),
-        ("CLK", True, QColor(255, 179, 0, 45), AMBER),
+        ("START", False, TXT_PRI, BORDER),
+        ("PLAY", True, GREEN, GREEN),
+        ("PAUSE", False, AMBER, BORDER),
+        ("STOP", False, TXT_PRI, BORDER),
+        ("REC", False, CRIMSON, BORDER),
+        ("RPT", True, CYAN, CYAN),
+        ("CLK", True, LED_AMBER, LED_AMBER),
     ]
-    bx = 570
-    for kind, active, bg, fg in btns:
-        bw = 54 if kind in ("RPT", "CLK") else 46
-        draw_rounded_box(p, QRectF(bx, 15, bw, 44), 7, bg, fg if active else BORDER, 1.4)
-        cx, cy = bx + bw / 2.0, 37.0
+    bx = 582.0
+    for kind, active, led_col, bdr_col in btns:
+        bw = 54.0 if kind in ("RPT", "CLK") else 46.0
+        rect = QRectF(bx, 15, bw, 48)
+        draw_brushed_metal(
+            p,
+            rect,
+            5.5,
+            QColor("#343942") if active else QColor("#2D3138"),
+            QColor("#242830") if active else QColor("#202329"),
+            QColor("#17191E"),
+            bdr_col if active else None,
+        )
+        # Individual top-center round hardware LED dot
+        draw_led_dot(p, bx + bw / 2.0, 23.0, 3.2, led_col, active)
+        cx, cy = bx + bw / 2.0, 44.0
+        fg = led_col if active else (CRIMSON if kind == "REC" else TXT_PRI)
         if kind == "START":
             p.setBrush(QBrush(fg))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawRect(QRectF(cx - 8, cy - 7, 3, 14))
+            p.drawRect(QRectF(cx - 7, cy - 6, 2.8, 12))
             tri = QPainterPath()
-            tri.moveTo(cx + 8, cy - 7)
-            tri.lineTo(cx + 8, cy + 7)
-            tri.lineTo(cx - 4, cy)
+            tri.moveTo(cx + 7, cy - 6)
+            tri.lineTo(cx + 7, cy + 6)
+            tri.lineTo(cx - 3.5, cy)
             tri.closeSubpath()
             p.drawPath(tri)
         elif kind == "PLAY":
             p.setBrush(QBrush(fg))
             p.setPen(Qt.PenStyle.NoPen)
             tri = QPainterPath()
-            tri.moveTo(cx - 5, cy - 8)
-            tri.lineTo(cx - 5, cy + 8)
-            tri.lineTo(cx + 8, cy)
+            tri.moveTo(cx - 4.5, cy - 7)
+            tri.lineTo(cx - 4.5, cy + 7)
+            tri.lineTo(cx + 7.5, cy)
             tri.closeSubpath()
             p.drawPath(tri)
         elif kind == "PAUSE":
             p.setBrush(QBrush(fg))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawRoundedRect(QRectF(cx - 6, cy - 7, 4.5, 14), 1, 1)
-            p.drawRoundedRect(QRectF(cx + 1.5, cy - 7, 4.5, 14), 1, 1)
+            p.drawRoundedRect(QRectF(cx - 5.5, cy - 6, 4.0, 12), 1, 1)
+            p.drawRoundedRect(QRectF(cx + 1.5, cy - 6, 4.0, 12), 1, 1)
         elif kind == "STOP":
             p.setBrush(QBrush(fg))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawRoundedRect(QRectF(cx - 6.5, cy - 6.5, 13, 13), 2, 2)
+            p.drawRoundedRect(QRectF(cx - 5.5, cy - 5.5, 11, 11), 1.5, 1.5)
         elif kind == "REC":
             p.setBrush(QBrush(fg))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(QPointF(cx, cy), 7, 7)
+            p.drawEllipse(QPointF(cx, cy), 6.2, 6.2)
         else:
-            p.setPen(fg)
-            p.setFont(font(10, True, True))
-            p.drawText(QRectF(bx, 15, bw, 44), Qt.AlignmentFlag.AlignCenter, kind)
-        bx += bw + 8
+            p.setPen(fg if active else TXT_SEC)
+            p.setFont(font(9, True, True))
+            p.drawText(QRectF(bx, 31, bw, 28), Qt.AlignmentFlag.AlignCenter, kind)
+        bx += bw + 7.0
 
-    # BPM Badge
-    draw_rounded_box(p, QRectF(bx + 6, 15, 112, 44), 7, ELEV, BORDER, 1.2)
-    p.setPen(AMBER)
-    p.setFont(font(11, True, True))
-    p.drawText(QRectF(bx + 6, 15, 112, 44), Qt.AlignmentFlag.AlignCenter, "124.0 BPM")
+    # Smoked-Glass Digital BPM Window
+    draw_recessed_glass(p, QRectF(bx + 6, 15, 110, 48), 6.0, BORDER, 1.2)
+    p.setPen(LED_AMBER)
+    p.setFont(font(12, True, True))
+    p.drawText(QRectF(bx + 6, 15, 110, 30), Qt.AlignmentFlag.AlignCenter, "124.0")
+    p.setPen(TXT_MUT)
+    p.setFont(font(7, True, True))
+    p.drawText(QRectF(bx + 6, 43, 110, 16), Qt.AlignmentFlag.AlignCenter, "BPM  4/4")
 
-    # Right utility buttons: Markers, + Track, Pin MST
-    ux = width - 310
-    for lbl, col in [("Markers", TXT_PRI), ("+ Track", CYAN), ("MST Pin", AMBER)]:
-        draw_rounded_box(p, QRectF(ux, 15, 92, 44), 7, ELEV, col if lbl != "Markers" else BORDER, 1.3)
-        p.setPen(col)
-        p.setFont(font(10, True, True))
-        p.drawText(QRectF(ux, 15, 92, 44), Qt.AlignmentFlag.AlignCenter, lbl)
-        ux += 100
+    # Right rack utility keys: MARKERS, + TRACK, MST PIN
+    ux = width - 318.0
+    for lbl, col, is_act in [("MARKERS", TXT_PRI, False), ("+ TRACK", CYAN, False), ("MST PIN", LED_AMBER, True)]:
+        draw_brushed_metal(
+            p,
+            QRectF(ux, 15, 92, 48),
+            5.5,
+            QColor("#323740"),
+            QColor("#22252A"),
+            QColor("#17191E"),
+            col if is_act else None,
+        )
+        if is_act:
+            draw_led_dot(p, ux + 46, 23, 3.0, col, True)
+            p.setPen(col)
+            p.setFont(font(9, True, True))
+            p.drawText(QRectF(ux, 31, 92, 28), Qt.AlignmentFlag.AlignCenter, lbl)
+        else:
+            p.setPen(col)
+            p.setFont(font(9, True, True))
+            p.drawText(QRectF(ux, 15, 92, 48), Qt.AlignmentFlag.AlignCenter, lbl)
+        ux += 98.0
+
+
+def draw_3d_fader(
+    p: QPainter,
+    x: float,
+    w: float,
+    slot_x: float,
+    fader_top: float,
+    fader_bot: float,
+    fader_norm: float,
+    is_master: bool,
+) -> None:
+    fader_h = fader_bot - fader_top
+
+    # Silkscreen scale ticks (Left labels + mirrored right ticks, highlighted 0 dB Unity)
+    tick_specs = [
+        ("+12", 1.000, False),
+        ("+6", 0.875, False),
+        ("0", 0.720, True),
+        ("-6", 0.575, False),
+        ("-12", 0.445, False),
+        ("-24", 0.275, False),
+        ("-48", 0.120, False),
+        ("-∞", 0.000, False),
+    ]
+    p.setFont(font(7, True, True))
+    for tlbl, norm, is_zero in tick_specs:
+        ty = fader_bot - norm * fader_h
+        tick_col = LED_AMBER if is_zero else TXT_MUT
+        tick_w = 2.0 if is_zero else 1.0
+        p.setPen(QPen(tick_col, tick_w))
+        p.drawLine(QPointF(slot_x - 16, ty), QPointF(slot_x - 7, ty))
+        p.drawLine(QPointF(slot_x + 7, ty), QPointF(slot_x + 16, ty))
+        p.setPen(LED_AMBER if is_zero else TXT_SEC)
+        p.drawText(
+            QRectF(x + 3, ty - 7, slot_x - x - 23, 14),
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            tlbl,
+        )
+
+    # Recessed metallic fader dust-slot
+    draw_rounded_box(p, QRectF(slot_x - 5.2, fader_top - 2, 10.4, fader_h + 4), 4.5, BORDER)
+    draw_rounded_box(p, QRectF(slot_x - 3.6, fader_top, 7.2, fader_h), 3.5, QColor("#050608"))
+    # Subtle warm highlight along right inner lip
+    p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+    p.drawLine(QPointF(slot_x + 3.6, fader_top + 2), QPointF(slot_x + 3.6, fader_bot - 2))
+
+    # Sculpted 3D Concave Console Fader Cap
+    cap_y = fader_bot - fader_norm * fader_h
+    cap_w, cap_h = 42.0, 34.0
+    cap_rect = QRectF(slot_x - cap_w / 2.0, cap_y - cap_h / 2.0, cap_w, cap_h)
+
+    # Soft downward cast shadow onto brushed faceplate
+    draw_rounded_box(p, cap_rect.translated(1.5, 4.5), 5.0, QColor(0, 0, 0, 145))
+
+    # Sculpted concave vertical metallic gradient (Anodized Crimson Red for Master, Graphite Silver for Channels)
+    cap_grad = QLinearGradient(cap_rect.left(), cap_rect.top(), cap_rect.left(), cap_rect.bottom())
+    if is_master:
+        cap_grad.setColorAt(0.00, QColor("#FF6659"))
+        cap_grad.setColorAt(0.16, QColor("#D32F2F"))
+        cap_grad.setColorAt(0.47, QColor("#8E1616"))
+        cap_grad.setColorAt(0.53, QColor("#A61C1C"))
+        cap_grad.setColorAt(0.84, QColor("#D32F2F"))
+        cap_grad.setColorAt(1.00, QColor("#5D0C0C"))
+    else:
+        cap_grad.setColorAt(0.00, QColor("#E2DFD7"))
+        cap_grad.setColorAt(0.16, QColor("#9FA5B0"))
+        cap_grad.setColorAt(0.47, QColor("#515762"))
+        cap_grad.setColorAt(0.53, QColor("#676E7B"))
+        cap_grad.setColorAt(0.84, QColor("#989EA9"))
+        cap_grad.setColorAt(1.00, QColor("#3C4049"))
+
+    draw_rounded_box(p, cap_rect, 4.5, QBrush(cap_grad), QColor("#0B0C0E"), 1.5)
+
+    # Top chamfer highlight
+    p.setPen(QPen(QColor(255, 255, 255, 135), 1.3))
+    p.drawLine(QPointF(cap_rect.left() + 4, cap_rect.top() + 1.4), QPointF(cap_rect.right() - 4, cap_rect.top() + 1.4))
+
+    # Tactile horizontal grip ridges above and below concave center
+    for dy in (-10.0, -6.5, 6.5, 10.0):
+        p.setPen(QPen(QColor(0, 0, 0, 95), 1.2))
+        p.drawLine(QPointF(cap_rect.left() + 5, cap_y + dy), QPointF(cap_rect.right() - 5, cap_y + dy))
+        p.setPen(QPen(QColor(255, 255, 255, 50), 0.9))
+        p.drawLine(QPointF(cap_rect.left() + 5, cap_y + dy + 1.1), QPointF(cap_rect.right() - 5, cap_y + dy + 1.1))
+
+    # Dark concave index groove + crisp white center pointer line
+    p.setPen(QPen(QColor("#121418"), 4.0))
+    p.drawLine(QPointF(cap_rect.left() + 3, cap_y), QPointF(cap_rect.right() - 3, cap_y))
+    p.setPen(QPen(QColor("#F7F4EC"), 2.0))
+    p.drawLine(QPointF(cap_rect.left() + 4, cap_y), QPointF(cap_rect.right() - 4, cap_y))
+
+
+def draw_led_vu_ladder(
+    p: QPainter,
+    vu_x: float,
+    vu_w: float,
+    fader_top: float,
+    fader_bot: float,
+    meter_norm: float,
+    clipping: bool = False,
+) -> None:
+    """20-segment discrete LED ladder with dark glass sockets, Peak Hold, and CLIP LED."""
+    # Recessed dark meter housing
+    draw_recessed_glass(p, QRectF(vu_x, fader_top, vu_w, fader_bot - fader_top), 3.0, BORDER, 1.0)
+
+    # Top latching red CLIP LED
+    clip_h = 8.0
+    clip_rect = QRectF(vu_x + 2.0, fader_top + 2.5, vu_w - 4.0, clip_h)
+    if clipping:
+        draw_rounded_box(p, clip_rect.adjusted(-1, -1, 1, 1), 2.5, QColor(255, 23, 68, 95))
+        draw_rounded_box(p, clip_rect, 1.8, CRIMSON)
+    else:
+        draw_rounded_box(p, clip_rect, 1.8, METER_RED_OFF)
+
+    # 20 discrete LED blocks
+    seg_count = 20
+    gap = 2.0
+    segs_top = fader_top + clip_h + 6.0
+    segs_h = fader_bot - 3.0 - segs_top
+    seg_h = (segs_h - gap * (seg_count - 1)) / seg_count
+    lit_count = int(round(meter_norm * seg_count))
+    peak_idx = min(seg_count - 1, lit_count + 1) if lit_count > 1 else -1
+
+    for i in range(seg_count):
+        # i = 0 bottom .. 19 top
+        frac = (i + 1) / seg_count
+        if frac > 0.85:
+            lit_c, off_c = CRIMSON, METER_RED_OFF
+        elif frac > 0.65:
+            lit_c, off_c = QColor("#FFC400"), METER_YELLOW_OFF
+        else:
+            lit_c, off_c = GREEN, METER_GREEN_OFF
+
+        sy = fader_bot - 3.0 - (i + 1) * seg_h - i * gap
+        srect = QRectF(vu_x + 2.2, sy, vu_w - 4.4, seg_h)
+        is_lit = i < lit_count or i == peak_idx
+        if is_lit:
+            draw_rounded_box(p, srect, 1.3, lit_c)
+            # Subtle specular LED lens highlight
+            p.setPen(QPen(QColor(255, 255, 255, 110), 0.9))
+            p.drawLine(QPointF(srect.left() + 1, srect.top() + 1), QPointF(srect.right() - 1, srect.top() + 1))
+        else:
+            draw_rounded_box(p, srect, 1.3, off_c)
 
 
 def render_android_mixer() -> QImage:
@@ -194,17 +636,22 @@ def render_android_mixer() -> QImage:
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-    draw_top_transport_bar(p, W, active_mode="MIXER")
+    draw_top_meter_bridge(p, W, active_mode="MIXER")
+
+    # Authentic Walnut Wood Side-Cheeks docked at far left & far right borders
+    cheek_w = 12.0
+    draw_walnut_cheek(p, QRectF(0, 78, cheek_w, H - 78), is_left=True)
+    draw_walnut_cheek(p, QRectF(W - cheek_w, 78, cheek_w, H - 78), is_left=False)
 
     tracks = [
-        ("#1", "Lead Vocal", "#E53935", "FX", "S2", "IN 1", 0.0, False, False, True, 0.72, 0.80, "+1.2 dB", True),
-        ("#2", "Kick Bus", "#FB8C00", "FX", "S1", "IN 2", 0.0, False, False, False, 0.68, 0.85, "0.0 dB", False),
-        ("#3", "Snare Top", "#FDD835", "FX", "S2", "IN 3", -0.15, False, False, False, 0.63, 0.74, "-1.8 dB", False),
-        ("#4", "Overheads", "#43A047", "FX", "", "IN 3/4", 0.0, False, False, False, 0.56, 0.62, "-4.5 dB", False),
-        ("#5", "Bass DI", "#00ACC1", "FX", "S1", "IN 5", 0.0, False, True, False, 0.70, 0.78, "0.0 dB", False),
-        ("#6", "Elec Gtr L", "#1E88E5", "FX", "S1", "IN 6", -0.65, False, False, False, 0.58, 0.68, "-3.6 dB", False),
-        ("#7", "Elec Gtr R", "#3949AB", "FX", "S1", "IN 7", 0.65, False, False, False, 0.58, 0.66, "-3.6 dB", False),
-        ("#8", "Prophet Pad", "#8E24AA", "FX", "S2", "MIDI: Ch1", 0.12, True, False, False, 0.46, 0.08, "-9.2 dB", False),
+        ("CH 01", "Lead Vocal", "#E53935", "FX", "S2", "IN 1", 0.0, False, False, True, 0.76, 0.82, "+1.2 dB", True, False),
+        ("CH 02", "Kick Bus", "#FB8C00", "FX", "S1", "IN 2", 0.0, False, False, False, 0.72, 0.88, "0.0 dB", False, False),
+        ("CH 03", "Snare Top", "#FDD835", "FX", "S2", "IN 3", -0.18, False, False, False, 0.66, 0.76, "-1.8 dB", False, False),
+        ("CH 04", "Overheads", "#43A047", "FX", "", "IN 3/4", 0.0, False, False, False, 0.58, 0.64, "-4.5 dB", False, False),
+        ("CH 05", "Bass DI", "#00ACC1", "FX", "S1", "IN 5", 0.0, False, True, False, 0.72, 0.80, "0.0 dB", False, False),
+        ("CH 06", "Elec Gtr L", "#1E88E5", "FX", "S1", "IN 6", -0.65, False, False, False, 0.60, 0.68, "-3.6 dB", False, False),
+        ("CH 07", "Elec Gtr R", "#3949AB", "FX", "S1", "IN 7", 0.65, False, False, False, 0.60, 0.66, "-3.6 dB", False, False),
+        ("CH 08", "Prophet Pad", "#8E24AA", "FX", "S2", "MIDI: Ch1", 0.14, True, False, False, 0.46, 0.10, "-9.2 dB", False, False),
     ]
 
     def draw_strip(
@@ -224,161 +671,124 @@ def render_android_mixer() -> QImage:
         meter_norm: float,
         db_text: str,
         selected: bool,
+        clipping: bool,
         is_master: bool = False,
     ) -> None:
         y = 88.0
-        h = H - 102.0
+        h = H - 98.0
         col = QColor(color_hex)
-        bg = QColor("#1F242E") if is_master else STRIP
-        bdr = CYAN if selected else (QColor(255, 179, 0, 150) if is_master else BORDER)
-        draw_rounded_box(p, QRectF(x, y, w, h), 9, bg, bdr, 2.0 if selected else 1.2)
 
-        # Top color stripe
-        draw_rounded_box(p, QRectF(x + 1, y + 1, w - 2, 8), 4, col)
+        # Brushed Gunmetal Channel Strip Well
+        draw_brushed_metal(
+            p,
+            QRectF(x, y, w, h),
+            7.0,
+            QColor("#2F333B") if is_master else CHASSIS_HI,
+            QColor("#23272E") if is_master else CHASSIS_MID,
+            MASTER_WELL if is_master else STRIP,
+            CYAN if selected else (QColor(139, 107, 63, 210) if is_master else None),
+        )
 
-        # Track num + FX/Send pills
-        p.setPen(AMBER if is_master else TXT_SEC)
-        p.setFont(font(10, True, True))
-        p.drawText(QRectF(x + 8, y + 14, 42, 20), Qt.AlignmentFlag.AlignVCenter, idx_lbl)
-
-        rx = x + w - 8
-        if send_lbl:
-            rx -= 28
-            draw_rounded_box(p, QRectF(rx, y + 15, 26, 17), 3, QColor(0, 229, 255, 42))
-            p.setPen(CYAN)
-            p.setFont(font(8, True, True))
-            p.drawText(QRectF(rx, y + 15, 26, 17), Qt.AlignmentFlag.AlignCenter, send_lbl)
-            rx -= 4
-        if fx_lbl:
-            rx -= 28
-            draw_rounded_box(p, QRectF(rx, y + 15, 26, 17), 3, QColor(0, 230, 118, 45))
-            p.setPen(GREEN)
-            p.setFont(font(8, True, True))
-            p.drawText(QRectF(rx, y + 15, 26, 17), Qt.AlignmentFlag.AlignCenter, fx_lbl)
-
-        # Track Name box
-        draw_rounded_box(p, QRectF(x + 6, y + 38, w - 12, 34), 5, SLOT)
-        p.setPen(CYAN if selected else TXT_PRI)
-        p.setFont(font(11, True))
-        p.drawText(QRectF(x + 10, y + 38, w - 20, 34), Qt.AlignmentFlag.AlignCenter, name)
-
-        # Pan bar
-        pan_y = y + 82
-        pan_lbl = "C" if abs(pan) < 0.02 else (f"L{int(abs(pan)*100)}" if pan < 0 else f"R{int(pan*100)}")
-        draw_rounded_box(p, QRectF(x + 8, pan_y, w - 16, 26), 5, SLOT, BORDER, 1.0)
-        mid_x = x + w / 2.0
-        bar_w = (w - 24) / 2.0
-        p.setPen(QPen(TXT_MUT, 1.5))
-        p.drawLine(QPointF(mid_x, pan_y + 4), QPointF(mid_x, pan_y + 22))
-        if abs(pan) >= 0.02:
-            px1 = mid_x if pan > 0 else mid_x + pan * bar_w
-            pw = abs(pan) * bar_w
-            draw_rounded_box(p, QRectF(px1, pan_y + 7, pw, 12), 2, CYAN)
-        p.setPen(TXT_PRI)
+        # Console Scribble Strip Header
+        draw_rounded_box(p, QRectF(x + 2, y + 2, w - 4, 7), 3.0, col)
+        p.setPen(LED_AMBER if is_master else TXT_SEC)
         p.setFont(font(8, True, True))
-        p.drawText(QRectF(x + 8, pan_y, w - 16, 26), Qt.AlignmentFlag.AlignCenter, pan_lbl)
+        p.drawText(QRectF(x + 8, y + 12, 54, 18), Qt.AlignmentFlag.AlignVCenter, idx_lbl)
 
-        # M / S / R buttons
-        btn_y = y + 116
-        bw = (w - 24) / 3.0
+        rx = x + w - 7
+        if send_lbl:
+            rx -= 26
+            draw_rounded_box(p, QRectF(rx, y + 13, 24, 16), 3, QColor(41, 182, 246, 48), CYAN, 0.9)
+            p.setPen(CYAN)
+            p.setFont(font(7, True, True))
+            p.drawText(QRectF(rx, y + 13, 24, 16), Qt.AlignmentFlag.AlignCenter, send_lbl)
+            rx -= 3
+        if fx_lbl:
+            rx -= 26
+            draw_rounded_box(p, QRectF(rx, y + 13, 24, 16), 3, QColor(0, 230, 118, 48), GREEN, 0.9)
+            p.setPen(GREEN)
+            p.setFont(font(7, True, True))
+            p.drawText(QRectF(rx, y + 13, 24, 16), Qt.AlignmentFlag.AlignCenter, fx_lbl)
+
+        # Recessed OLED / Tape Scribble Strip Nameplate
+        draw_recessed_glass(p, QRectF(x + 6, y + 32, w - 12, 30), 4.5, CYAN if selected else BORDER, 1.1)
+        p.setPen(CYAN if selected else (LED_AMBER if is_master else TXT_PRI))
+        p.setFont(font(10, True))
+        p.drawText(QRectF(x + 9, y + 32, w - 18, 30), Qt.AlignmentFlag.AlignCenter, name)
+
+        # Analog Rotary Pan Potentiometer + Value Readout
+        knob_cy = y + 92.0
+        knob_cx = x + w * 0.36
+        draw_rotary_pan_knob(p, knob_cx, knob_cy, 18.0, pan, LED_AMBER if is_master else CYAN)
+
+        pan_lbl = "C" if abs(pan) < 0.02 else (f"L{int(abs(pan)*100)}" if pan < 0 else f"R{int(pan*100)}")
+        p.setPen(TXT_MUT)
+        p.setFont(font(7, True, True))
+        p.drawText(QRectF(x + w * 0.56, y + 73, w * 0.38, 14), Qt.AlignmentFlag.AlignCenter, "PAN")
+        draw_recessed_glass(p, QRectF(x + w * 0.56, y + 87, w * 0.38, 22), 4.0, BORDER, 1.0)
+        p.setPen(LED_AMBER if abs(pan) < 0.02 else CYAN)
+        p.setFont(font(8, True, True))
+        p.drawText(QRectF(x + w * 0.56, y + 87, w * 0.38, 22), Qt.AlignmentFlag.AlignCenter, pan_lbl)
+
+        # SSL-style Backlit Hardware Pushbuttons (M / S / R)
+        btn_y = y + 123.0
+        bw = (w - 22.0) / 3.0
         btn_specs = [
             ("M", muted, RED),
             ("S", solo, AMBER),
             ("SEL" if is_master else "R", selected if is_master else armed, CYAN if is_master else CRIMSON),
         ]
         for bi, (blbl, act, acol) in enumerate(btn_specs):
-            bx = x + 8 + bi * (bw + 4)
-            draw_rounded_box(p, QRectF(bx, btn_y, bw, 32), 5, acol if act else ELEV, acol if act else BORDER, 1.2)
-            p.setPen(QColor("#0D1016") if act else TXT_SEC)
-            p.setFont(font(9 if len(blbl) > 1 else 11, True, True))
-            p.drawText(QRectF(bx, btn_y, bw, 32), Qt.AlignmentFlag.AlignCenter, blbl)
+            bx = x + 7.0 + bi * (bw + 4.0)
+            draw_backlit_btn(p, QRectF(bx, btn_y, bw, 30.0), blbl, act, acol, 8 if len(blbl) > 1 else 10)
 
-        # Input Chip (non-Master)
-        fader_top = y + 188
+        # Recessed Input Patch Chip (non-Master)
+        fader_top = y + 194.0
         if in_lbl is not None:
-            iy = y + 154
-            ibdr = CRIMSON if armed else QColor(0, 229, 255, 130)
-            ibg = QColor(255, 23, 68, 42) if armed else SLOT
-            itxt = QColor("#FFCDD2") if armed else CYAN
-            draw_rounded_box(p, QRectF(x + 8, iy, w - 16, 24), 4, ibg, ibdr, 1.2)
-            p.setPen(itxt)
-            p.setFont(font(9, True, True))
-            p.drawText(QRectF(x + 8, iy, w - 16, 24), Qt.AlignmentFlag.AlignCenter, in_lbl)
+            iy = y + 160.0
+            ibdr = CRIMSON if armed else QColor(41, 182, 246, 135)
+            draw_recessed_glass(p, QRectF(x + 7, iy, w - 14, 24), 4.0, ibdr, 1.2)
+            draw_led_dot(p, x + 17, iy + 12, 3.0, CRIMSON if armed else CYAN, True)
+            p.setPen(QColor("#FFCDD2") if armed else CYAN)
+            p.setFont(font(8, True, True))
+            p.drawText(QRectF(x + 23, iy, w - 32, 24), Qt.AlignmentFlag.AlignCenter, in_lbl)
         else:
-            fader_top = y + 160
+            fader_top = y + 166.0
 
-        # Vertical Fader + dB ticks + VU meter
-        fader_bot = y + h - 54
-        fader_h = fader_bot - fader_top
-        slot_x = x + w * 0.44
+        # 3D Sculpted Console Fader + 20-Segment LED Ladder VU Meter
+        fader_bot = y + h - 50.0
+        slot_x = x + w * 0.45
+        draw_3d_fader(p, x, w, slot_x, fader_top, fader_bot, fader_norm, is_master)
 
-        # dB ticks
-        tick_labels = ["+12", "+6", "0", "-6", "-12", "-24", "-48"]
-        p.setFont(font(7, False, True))
-        for ti, tlbl in enumerate(tick_labels):
-            ty = fader_top + (ti / (len(tick_labels) - 1)) * fader_h
-            is_zero = tlbl == "0"
-            p.setPen(QPen(CYAN if is_zero else TXT_MUT, 1.4 if is_zero else 1.0))
-            p.drawLine(QPointF(slot_x - 16, ty), QPointF(slot_x - 6, ty))
-            p.setPen(CYAN if is_zero else TXT_MUT)
-            p.drawText(QRectF(x + 5, ty - 7, slot_x - x - 23, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, tlbl)
+        vu_x = x + w - 23.0
+        vu_w = 15.0
+        draw_led_vu_ladder(p, vu_x, vu_w, fader_top, fader_bot, meter_norm, clipping)
 
-        # Recessed fader track
-        draw_rounded_box(p, QRectF(slot_x - 4, fader_top, 8, fader_h), 4, SLOT, BORDER, 1.0)
-        cap_y = fader_bot - fader_norm * fader_h
-        # Glowing active fill below cap
-        accent = AMBER if is_master else CYAN
-        draw_rounded_box(p, QRectF(slot_x - 2, cap_y, 4, fader_bot - cap_y), 2, accent)
-
-        # Metallic console fader cap
-        cap_w, cap_h = 44.0, 26.0
-        cap_grad = QLinearGradient(slot_x, cap_y - cap_h / 2, slot_x, cap_y + cap_h / 2)
-        cap_grad.setColorAt(0.0, QColor("#E4EBF3"))
-        cap_grad.setColorAt(0.48, QColor("#AEB9C8"))
-        cap_grad.setColorAt(0.52, QColor("#8D99AA"))
-        cap_grad.setColorAt(1.0, QColor("#D2DCE7"))
-        draw_rounded_box(p, QRectF(slot_x - cap_w / 2, cap_y - cap_h / 2, cap_w, cap_h), 5, cap_grad, QColor("#0B0E14"), 1.5)
-        p.setPen(QPen(QColor("#111318"), 2.4))
-        p.drawLine(QPointF(slot_x - cap_w / 2 + 5, cap_y), QPointF(slot_x + cap_w / 2 - 5, cap_y))
-        p.setPen(QPen(accent, 1.4))
-        p.drawLine(QPointF(slot_x - 10, cap_y), QPointF(slot_x + 10, cap_y))
-
-        # Vertical VU Meter next to fader
-        vu_x = x + w - 24
-        vu_w = 14.0
-        draw_rounded_box(p, QRectF(vu_x, fader_top, vu_w, fader_h), 3, SLOT, BORDER, 1.0)
-        if meter_norm > 0.02:
-            m_h = meter_norm * (fader_h - 4)
-            vu_grad = QLinearGradient(vu_x, fader_bot, vu_x, fader_top)
-            vu_grad.setColorAt(0.0, GREEN)
-            vu_grad.setColorAt(0.68, GREEN)
-            vu_grad.setColorAt(0.84, AMBER)
-            vu_grad.setColorAt(1.0, RED)
-            draw_rounded_box(p, QRectF(vu_x + 2, fader_bot - 2 - m_h, vu_w - 4, m_h), 2, vu_grad)
-            # Peak hold bar
-            peak_y = max(fader_top + 4, fader_bot - 2 - (meter_norm + 0.04) * (fader_h - 4))
-            draw_rounded_box(p, QRectF(vu_x + 2, peak_y, vu_w - 4, 3), 1, AMBER if meter_norm > 0.72 else GREEN)
-
-        # Bottom dB readout
-        draw_rounded_box(p, QRectF(x + 8, y + h - 42, w - 16, 32), 5, SLOT, CYAN if selected else BORDER, 1.2)
-        p.setPen(AMBER if db_text.startswith("+") else TXT_PRI)
+        # Smoked-Glass Digital dB Readout
+        draw_recessed_glass(p, QRectF(x + 7, y + h - 38, w - 14, 30), 4.5, CYAN if selected else BORDER, 1.2)
+        p.setPen(LED_AMBER if (db_text.startswith("+") or is_master) else TXT_PRI)
         p.setFont(font(10, True, True))
-        p.drawText(QRectF(x + 8, y + h - 42, w - 16, 32), Qt.AlignmentFlag.AlignCenter, db_text)
+        p.drawText(QRectF(x + 7, y + h - 38, w - 14, 30), Qt.AlignmentFlag.AlignCenter, db_text)
 
-    sx = 14.0
-    strip_w = 148.0
+    sx = cheek_w + 10.0
+    strip_w = 144.0
     for tr in tracks:
         draw_strip(sx, strip_w, *tr, is_master=False)
-        sx += strip_w + 8.0
+        sx += strip_w + 7.5
 
-    # Gold separator + Pinned MASTER Fader docked right
-    p.setPen(QPen(QColor(255, 179, 0, 120), 2.5))
-    p.drawLine(W - 184, 88, W - 184, H - 14)
+    # Engraved Warm Brass Master Bus Divider Rail
+    div_x = W - cheek_w - 182.0
+    p.setPen(QPen(OUTER_SHADOW, 3.0))
+    p.drawLine(QPointF(div_x - 2, 88), QPointF(div_x - 2, H - 10))
+    p.setPen(QPen(BRASS, 2.2))
+    p.drawLine(QPointF(div_x, 88), QPointF(div_x, H - 10))
+
+    # Pinned MASTER Bus Strip with Anodized Crimson Red Fader Cap
     draw_strip(
-        W - 174.0,
-        160.0,
-        "MST",
+        W - cheek_w - 172.0,
+        162.0,
         "MASTER",
+        "MAIN L/R",
         "#FFB300",
         "FX",
         "",
@@ -387,9 +797,10 @@ def render_android_mixer() -> QImage:
         False,
         False,
         False,
-        0.70,
-        0.82,
+        0.72,
+        0.84,
         "0.0 dB",
+        False,
         False,
         is_master=True,
     )
@@ -461,66 +872,77 @@ def render_android_reaeq() -> QImage:
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-    # 1. Header bar
-    draw_rounded_box(p, QRectF(18, 14, W - 36, 62), 10, STRIP, BORDER, 1.3)
+    # 1. 19-Inch Outboard Rack Brushed Aluminum Faceplate Header
+    draw_brushed_metal(p, QRectF(18, 14, W - 36, 66), 9.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    draw_hex_screw(p, 30, 26, 4.2)
+    draw_hex_screw(p, 30, 68, 4.2)
+    draw_hex_screw(p, W - 30, 26, 4.2)
+    draw_hex_screw(p, W - 30, 68, 4.2)
+
     p.setBrush(QBrush(RED))
     p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(QPointF(42, 45), 8, 8)
-    p.setPen(TXT_SEC)
+    p.drawEllipse(QPointF(54, 47), 7.5, 7.5)
+    p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(62, 20, 500, 18), Qt.AlignmentFlag.AlignVCenter, "TRACK #1 LEAD VOCAL • FX 1")
+    p.drawText(QRectF(72, 20, 500, 18), Qt.AlignmentFlag.AlignVCenter, "TRACK #1 LEAD VOCAL  •  OUTBOARD RACK FX 1")
     p.setPen(TXT_PRI)
     p.setFont(font(15, True))
-    p.drawText(QRectF(62, 38, 500, 28), Qt.AlignmentFlag.AlignVCenter, "VST: ReaEQ (Cockos)")
+    p.drawText(QRectF(72, 40, 500, 28), Qt.AlignmentFlag.AlignVCenter, "VST: ReaEQ (Cockos)")
 
-    draw_rounded_box(p, QRectF(W - 220, 25, 86, 40), 7, QColor(0, 230, 118, 48), GREEN, 1.4)
-    p.setBrush(QBrush(GREEN))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(QPointF(W - 200, 45), 4.5, 4.5)
+    # Rack Power / Bypass toggle with LED Jewel + Sync + Close
+    draw_recessed_glass(p, QRectF(W - 236, 26, 92, 42), 6.0, GREEN, 1.4)
+    draw_led_dot(p, W - 214, 47, 5.0, GREEN, True)
     p.setPen(GREEN)
     p.setFont(font(11, True, True))
-    p.drawText(QRectF(W - 190, 25, 50, 40), Qt.AlignmentFlag.AlignVCenter, "ON")
-    draw_rounded_box(p, QRectF(W - 124, 25, 44, 40), 7, ELEV, BORDER, 1.2)
-    p.setPen(CYAN)
-    p.setFont(font(10, True, True))
-    p.drawText(QRectF(W - 124, 25, 44, 40), Qt.AlignmentFlag.AlignCenter, "SYNC")
-    draw_rounded_box(p, QRectF(W - 72, 25, 42, 40), 7, ELEV, BORDER, 1.2)
-    p.setPen(TXT_PRI)
-    p.setFont(font(13, True))
-    p.drawText(QRectF(W - 72, 25, 42, 40), Qt.AlignmentFlag.AlignCenter, "×")
+    p.drawText(QRectF(W - 200, 26, 52, 42), Qt.AlignmentFlag.AlignVCenter, "ACTIVE")
 
-    # 2. Preset bar + View switcher + Wet slider
-    draw_rounded_box(p, QRectF(18, 86, 600, 42), 8, SLOT, BORDER, 1.2)
-    draw_rounded_box(p, QRectF(24, 91, 34, 32), 6, ELEV)
-    draw_rounded_box(p, QRectF(578, 91, 34, 32), 6, ELEV)
+    draw_brushed_metal(p, QRectF(W - 134, 26, 48, 42), 6.0, CHASSIS_HI, ELEV, STRIP)
+    p.setPen(CYAN)
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(W - 134, 26, 48, 42), Qt.AlignmentFlag.AlignCenter, "SYNC")
+
+    draw_brushed_metal(p, QRectF(W - 78, 26, 36, 42), 6.0, CHASSIS_HI, ELEV, STRIP)
+    p.setPen(TXT_PRI)
+    p.setFont(font(14, True))
+    p.drawText(QRectF(W - 78, 26, 36, 42), Qt.AlignmentFlag.AlignCenter, "×")
+
+    # 2. Preset Strip + View Mode + Wet Rack Control
+    draw_recessed_glass(p, QRectF(18, 90, 594, 42), 7.0, BORDER, 1.2)
+    draw_brushed_metal(p, QRectF(24, 95, 34, 32), 5.0, CHASSIS_HI, ELEV, STRIP)
+    draw_brushed_metal(p, QRectF(572, 95, 34, 32), 5.0, CHASSIS_HI, ELEV, STRIP)
     p.setPen(TXT_PRI)
     p.setFont(font(12, True, True))
-    p.drawText(QRectF(24, 91, 34, 32), Qt.AlignmentFlag.AlignCenter, "<")
-    p.drawText(QRectF(578, 91, 34, 32), Qt.AlignmentFlag.AlignCenter, ">")
-    p.drawText(QRectF(66, 86, 504, 42), Qt.AlignmentFlag.AlignCenter, "Preset: Vocal Air & Presence")
+    p.drawText(QRectF(24, 95, 34, 32), Qt.AlignmentFlag.AlignCenter, "<")
+    p.drawText(QRectF(572, 95, 34, 32), Qt.AlignmentFlag.AlignCenter, ">")
+    p.setPen(LED_AMBER)
+    p.drawText(QRectF(66, 90, 498, 42), Qt.AlignmentFlag.AlignCenter, "PRESET: Vocal Air & Presence")
 
-    draw_rounded_box(p, QRectF(634, 86, 286, 42), 8, SLOT, BORDER, 1.2)
-    draw_rounded_box(p, QRectF(639, 90, 138, 34), 6, QColor(0, 229, 255, 52), CYAN, 1.2)
-    p.setFont(font(11, True, True))
-    p.setPen(CYAN)
-    p.drawText(QRectF(639, 90, 138, 34), Qt.AlignmentFlag.AlignCenter, "EQ Graph")
-    p.setPen(TXT_SEC)
-    p.drawText(QRectF(781, 90, 134, 34), Qt.AlignmentFlag.AlignCenter, "All Params")
+    draw_recessed_glass(p, QRectF(626, 90, 290, 42), 7.0, BORDER, 1.2)
+    draw_backlit_btn(p, QRectF(631, 95, 138, 32), "EQ GRAPH", True, CYAN, 10)
+    draw_backlit_btn(p, QRectF(773, 95, 138, 32), "ALL PARAMS", False, CYAN, 10)
 
-    draw_rounded_box(p, QRectF(936, 86, W - 954, 42), 8, ELEV, BORDER, 1.2)
+    draw_brushed_metal(p, QRectF(930, 90, W - 948, 42), 7.0, CHASSIS_HI, ELEV, STRIP)
     p.setPen(TXT_SEC)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(950, 86, 46, 42), Qt.AlignmentFlag.AlignVCenter, "WET")
-    draw_rounded_box(p, QRectF(1002, 104, 330, 6), 3, CYAN)
-    p.setBrush(QBrush(CYAN))
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(QPointF(1330, 107), 9, 9)
-    p.setPen(CYAN)
-    p.drawText(QRectF(1344, 86, 70, 42), Qt.AlignmentFlag.AlignCenter, "100%")
+    p.drawText(QRectF(944, 90, 46, 42), Qt.AlignmentFlag.AlignVCenter, "MIX")
+    draw_recessed_glass(p, QRectF(994, 107, 336, 8), 4.0, BORDER, 0.8)
+    draw_rounded_box(p, QRectF(995, 108, 332, 6), 3.0, PHOSPHOR)
+    p.setBrush(QBrush(QColor("#E2DFD7")))
+    p.setPen(QPen(OUTER_SHADOW, 2.0))
+    p.drawEllipse(QPointF(1326, 111), 9.5, 9.5)
+    p.setPen(LED_AMBER)
+    p.drawText(QRectF(1342, 90, 72, 42), Qt.AlignmentFlag.AlignCenter, "100%")
 
-    # 3. Interactive EQ Graph Canvas (20 Hz..24 kHz, ±12 dB)
-    gx, gy, gw, gh = 18.0, 140.0, W - 36.0, 348.0
-    draw_rounded_box(p, QRectF(gx, gy, gw, gh), 12, SLOT, BORDER, 1.4)
+    # 3. Smoked Dark CRT Glass EQ Analyzer (20 Hz..24 kHz, ±12 dB)
+    gx, gy, gw, gh = 18.0, 144.0, W - 36.0, 344.0
+    crt_grad = QLinearGradient(gx, gy, gx, gy + gh)
+    crt_grad.setColorAt(0.0, QColor("#06080A"))
+    crt_grad.setColorAt(0.5, QColor("#090C10"))
+    crt_grad.setColorAt(1.0, QColor("#0E1217"))
+    draw_rounded_box(p, QRectF(gx, gy, gw, gh), 11.0, QBrush(crt_grad), BORDER, 1.8)
+    # Subtle smoked-glass CRT reflection sheen
+    p.setPen(QPen(QColor(255, 255, 255, 16), 1.2))
+    p.drawLine(QPointF(gx + 14, gy + 2.5), QPointF(gx + gw - 14, gy + 2.5))
 
     lp, rp, tp, bp = gx + 54, gx + gw - 24, gy + 24, gy + gh - 34
     plot_w, plot_h = rp - lp, bp - tp
@@ -532,28 +954,35 @@ def render_android_reaeq() -> QImage:
         clamped = max(-12.0, min(12.0, db))
         return tp + ((12.0 - clamped) / 24.0) * plot_h
 
-    # Grid lines
+    # Warm CRT Graticule Grid + Warm Amber 0 dB Unity Reference Line
     for db in (12, 9, 6, 3, 0, -3, -6, -9, -12):
         yy = db_to_y(db)
-        p.setPen(QPen(TXT_SEC if db == 0 else QColor(50, 59, 73, 120), 1.6 if db == 0 else 1.0))
+        if db == 0:
+            p.setPen(QPen(QColor(255, 183, 77, 165), 1.8))
+        else:
+            p.setPen(QPen(QColor(139, 107, 63, 48), 1.0))
         p.drawLine(QPointF(lp, yy), QPointF(rp, yy))
         if db % 6 == 0:
-            p.setPen(TXT_SEC)
-            p.setFont(font(9, False, True))
+            p.setPen(LED_AMBER if db == 0 else TXT_SEC)
+            p.setFont(font(9, db == 0, True))
             lbl = f"+{db}" if db > 0 else f"{db}"
             p.drawText(QRectF(gx + 4, yy - 9, 44, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, lbl)
 
-    for hz, flbl in [(20, "20"), (50, "50"), (100, "100"), (200, "200"), (300, "300"), (500, "500"), (1000, "1k"), (2000, "2k"), (3000, "3k"), (5000, "5k"), (10000, "10k"), (20000, "20k")]:
+    for hz, flbl in [
+        (20, "20"), (50, "50"), (100, "100"), (200, "200"), (300, "300"),
+        (500, "500"), (1000, "1k"), (2000, "2k"), (3000, "3k"),
+        (5000, "5k"), (10000, "10k"), (20000, "20k"),
+    ]:
         xx = freq_to_x(hz)
         decade = hz in (100, 1000, 10000)
-        p.setPen(QPen(QColor(68, 80, 98, 180 if decade else 95), 1.3 if decade else 0.9))
+        p.setPen(QPen(QColor(168, 172, 180, 75 if decade else 32), 1.3 if decade else 0.9))
         p.drawLine(QPointF(xx, tp), QPointF(xx, bp))
         p.setPen(TXT_SEC)
         p.setFont(font(9, False, True))
         p.drawText(QRectF(xx - 20, bp + 6, 40, 20), Qt.AlignmentFlag.AlignCenter, flbl)
 
     bands = [
-        (0, "HP", 85.0, 0.0, 1.40, "#00E5FF", True),
+        (0, "HP", 85.0, 0.0, 1.40, "#29B6F6", True),
         (1, "PK", 320.0, -3.4, 1.15, "#FFB300", True),
         (2, "PK", 2850.0, 4.2, 1.25, "#00E676", True),
         (3, "HS", 8800.0, 3.6, 1.10, "#FF4081", True),
@@ -579,14 +1008,14 @@ def render_android_reaeq() -> QImage:
             sel_fill.lineTo(xx, yy)
     sel_fill.lineTo(rp, zero_y)
     sel_fill.closeSubpath()
-    p.setBrush(QBrush(QColor(0, 230, 118, 38)))
+    p.setBrush(QBrush(QColor(0, 230, 118, 36)))
     p.setPen(Qt.PenStyle.NoPen)
     p.drawPath(sel_fill)
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(QPen(QColor(0, 230, 118, 170), 2.0))
+    p.setPen(QPen(QColor(0, 230, 118, 175), 2.0))
     p.drawPath(sel_path)
 
-    # Combined frequency response curve
+    # Combined CRT Phosphor Teal Frequency Response Curve (with soft outer bloom pass)
     comb_path = QPainterPath()
     comb_fill = QPainterPath()
     for i in range(steps):
@@ -604,17 +1033,20 @@ def render_android_reaeq() -> QImage:
     comb_fill.lineTo(rp, zero_y)
     comb_fill.closeSubpath()
     fill_grad = QLinearGradient(0, tp, 0, bp)
-    fill_grad.setColorAt(0.0, QColor(0, 229, 255, 68))
-    fill_grad.setColorAt(0.5, QColor(0, 229, 255, 16))
-    fill_grad.setColorAt(1.0, QColor(0, 229, 255, 54))
+    fill_grad.setColorAt(0.0, QColor(38, 229, 200, 72))
+    fill_grad.setColorAt(0.5, QColor(38, 229, 200, 14))
+    fill_grad.setColorAt(1.0, QColor(38, 229, 200, 56))
     p.setBrush(QBrush(fill_grad))
     p.setPen(Qt.PenStyle.NoPen)
     p.drawPath(comb_fill)
+    # Soft CRT phosphor glow pass
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setPen(QPen(CYAN, 3.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setPen(QPen(QColor(38, 229, 200, 62), 9.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawPath(comb_path)
+    p.setPen(QPen(PHOSPHOR, 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     p.drawPath(comb_path)
 
-    # Draggable colored EQ Band Nodes
+    # Draggable Colored Hardware Band Nodes
     for bidx, btype, bhz, bgain, bbw, bhex, _ in bands:
         cx = freq_to_x(bhz)
         cy = db_to_y(0.0 if btype == "HP" else bgain)
@@ -622,108 +1054,123 @@ def render_android_reaeq() -> QImage:
         is_sel = bidx == sel_idx
         rad = 18.0 if is_sel else 14.0
         if is_sel:
-            p.setBrush(QBrush(QColor(ncol.red(), ncol.green(), ncol.blue(), 75)))
+            p.setBrush(QBrush(QColor(ncol.red(), ncol.green(), ncol.blue(), 80)))
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(QPointF(cx, cy), rad + 8, rad + 8)
+            p.drawEllipse(QPointF(cx, cy), rad + 9, rad + 9)
         p.setBrush(QBrush(ncol))
-        p.setPen(QPen(QColor("#FFFFFF") if is_sel else ncol, 2.5 if is_sel else 1.5))
+        p.setPen(QPen(QColor("#F7F4EC") if is_sel else OUTER_SHADOW, 2.5 if is_sel else 1.8))
         p.drawEllipse(QPointF(cx, cy), rad, rad)
-        p.setPen(QColor("#0B0E14"))
+        p.setPen(QColor("#0A0B0E"))
         p.setFont(font(11, True, True))
         p.drawText(QRectF(cx - rad, cy - rad, rad * 2, rad * 2), Qt.AlignmentFlag.AlignCenter, str(bidx + 1))
 
-    # Top-right ±12 dB pill + Floating live readout pill
-    draw_rounded_box(p, QRectF(gx + gw - 96, gy + 12, 80, 30), 6, ELEV, BORDER, 1.2)
-    p.setPen(CYAN)
+    # Top-right Warm Amber ±12 dB Scale Pill + Smoked-Glass Floating Live Readout
+    draw_recessed_glass(p, QRectF(gx + gw - 96, gy + 12, 80, 30), 5.0, BORDER, 1.2)
+    p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
     p.drawText(QRectF(gx + gw - 96, gy + 12, 80, 30), Qt.AlignmentFlag.AlignCenter, "±12 dB")
 
-    draw_rounded_box(p, QRectF(W / 2 - 210, gy + 12, 420, 32), 7, QColor(17, 21, 29, 232), CYAN, 1.4)
-    p.setPen(TXT_PRI)
+    draw_recessed_glass(p, QRectF(W / 2 - 220, gy + 12, 440, 32), 6.0, QColor(255, 183, 77, 175), 1.3)
+    p.setPen(LED_AMBER)
     p.setFont(font(11, True, True))
-    p.drawText(QRectF(W / 2 - 210, gy + 12, 420, 32), Qt.AlignmentFlag.AlignCenter, "Band 3 • 2.85 kHz • +4.2 dB • 1.25 oct")
+    p.drawText(QRectF(W / 2 - 220, gy + 12, 440, 32), Qt.AlignmentFlag.AlignCenter, "BAND 3  •  2.85 kHz  •  +4.2 dB  •  1.25 oct")
 
-    # 4. Band Selector Chips Row + Pinned "+ Add" button
-    cy_row = 502.0
+    # 4. Backlit Band Selector Rack Keys + Pinned "+ ADD" Key
+    cy_row = 500.0
     cx_chip = 18.0
     for bidx, btype, _, _, _, bhex, _ in bands:
         ncol = QColor(bhex)
         is_sel = bidx == sel_idx
-        draw_rounded_box(
+        draw_brushed_metal(
             p,
-            QRectF(cx_chip, cy_row, 108, 38),
-            8,
-            QColor(ncol.red(), ncol.green(), ncol.blue(), 56) if is_sel else ELEV,
-            ncol if is_sel else BORDER,
-            1.8 if is_sel else 1.2,
+            QRectF(cx_chip, cy_row, 114, 38),
+            6.5,
+            QColor("#343942") if is_sel else CHASSIS_HI,
+            QColor("#242830") if is_sel else CHASSIS_MID,
+            STRIP,
+            ncol if is_sel else None,
         )
-        p.setBrush(QBrush(ncol))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(cx_chip + 18, cy_row + 19), 5.5, 5.5)
-        p.setPen(QColor("#FFFFFF") if is_sel else TXT_SEC)
+        draw_led_dot(p, cx_chip + 19, cy_row + 19, 4.8, ncol, True)
+        p.setPen(QColor("#F7F4EC") if is_sel else TXT_SEC)
         p.setFont(font(11, True, True))
-        p.drawText(QRectF(cx_chip + 30, cy_row, 70, 38), Qt.AlignmentFlag.AlignVCenter, f"{bidx + 1} {btype}")
-        cx_chip += 118.0
+        p.drawText(QRectF(cx_chip + 31, cy_row, 76, 38), Qt.AlignmentFlag.AlignVCenter, f"{bidx + 1} {btype}")
+        cx_chip += 124.0
 
-    draw_rounded_box(p, QRectF(W - 122, cy_row, 104, 38), 8, QColor(0, 229, 255, 45), CYAN, 1.5)
-    p.setPen(CYAN)
-    p.setFont(font(11, True, True))
-    p.drawText(QRectF(W - 122, cy_row, 104, 38), Qt.AlignmentFlag.AlignCenter, "+ Add")
+    draw_backlit_btn(
+        p,
+        QRectF(W - 126, cy_row, 108, 38),
+        "+ ADD",
+        False,
+        CYAN,
+        11,
+        inactive_text_col=CYAN,
+        inactive_border_col=CYAN,
+    )
 
-    # 5. Selected Band Controls Card
-    draw_rounded_box(p, QRectF(18, 552, W - 36, 240), 11, ELEV, BORDER, 1.3)
+    # 5. Selected Band Brushed Aluminum Rack Module (Controls + Knurled Rotary Knobs)
+    draw_brushed_metal(p, QRectF(18, 550, W - 36, 242), 10.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    draw_hex_screw(p, 30, 562, 4.0)
+    draw_hex_screw(p, W - 30, 562, 4.0)
+    draw_hex_screw(p, 30, 780, 4.0)
+    draw_hex_screw(p, W - 30, 780, 4.0)
 
-    # Top button strip inside card: BAND 3 ON | Reset | Delete | Filter Types
-    draw_rounded_box(p, QRectF(34, 566, 126, 36), 7, QColor(0, 230, 118, 56), GREEN, 1.5)
-    p.setPen(GREEN)
-    p.setFont(font(10, True, True))
-    p.drawText(QRectF(34, 566, 126, 36), Qt.AlignmentFlag.AlignCenter, "BAND 3 ON")
+    # Top row inside band rack module
+    draw_backlit_btn(p, QRectF(46, 566, 126, 34), "BAND 3 ON", True, GREEN, 10)
+    draw_backlit_btn(p, QRectF(182, 566, 92, 34), "RESET", False, TXT_SEC, 10)
+    draw_backlit_btn(
+        p,
+        QRectF(284, 566, 104, 34),
+        "× DELETE",
+        False,
+        RED,
+        10,
+        inactive_text_col=RED,
+        inactive_border_col=RED,
+    )
 
-    draw_rounded_box(p, QRectF(170, 566, 94, 36), 7, STRIP, BORDER, 1.2)
-    p.setPen(TXT_SEC)
-    p.drawText(QRectF(170, 566, 94, 36), Qt.AlignmentFlag.AlignCenter, "Reset")
-
-    draw_rounded_box(p, QRectF(274, 566, 102, 36), 7, QColor(229, 57, 53, 38), RED, 1.3)
-    p.setPen(RED)
-    p.drawText(QRectF(274, 566, 102, 36), Qt.AlignmentFlag.AlignCenter, "× Delete")
-
-    tx = 408.0
-    for ftype in ["Band", "Low Shelf", "High Shelf", "High Pass", "Low Pass", "Notch"]:
-        act = ftype == "Band"
+    tx = 414.0
+    for ftype in ["BAND", "LOW SHELF", "HIGH SHELF", "HIGH PASS", "LOW PASS", "NOTCH"]:
+        act = ftype == "BAND"
         tw = 104.0
-        draw_rounded_box(p, QRectF(tx, 566, tw, 36), 6, QColor(0, 229, 255, 52) if act else STRIP, CYAN if act else BORDER, 1.3)
-        p.setPen(CYAN if act else TXT_SEC)
-        p.setFont(font(10, True))
-        p.drawText(QRectF(tx, 566, tw, 36), Qt.AlignmentFlag.AlignCenter, ftype)
-        tx += tw + 10.0
+        draw_backlit_btn(p, QRectF(tx, 566, tw, 34), ftype, act, CYAN, 9)
+        tx += tw + 9.0
 
-    # Three precision sliders: FREQ, GAIN (with 0 dB notch), BW
+    # Three Hardware Rack Controls (FREQ, GAIN with 0 dB Unity notch, BW) + Smoked-Glass Value Windows
     sliders = [
-        ("FREQ", 0.70, "2.85 kHz", None),
-        ("GAIN", (4.2 - (-24.0)) / 36.0, "+4.2 dB", 24.0 / 36.0),
-        ("BW", (1.25 - 0.05) / 3.95, "1.25 oct", None),
+        ("FREQ", 0.70, "2.85 kHz", None, PHOSPHOR),
+        ("GAIN", (4.2 - (-24.0)) / 36.0, "+4.2 dB", 24.0 / 36.0, GREEN),
+        ("BW / Q", (1.25 - 0.05) / 3.95, "1.25 oct", None, LED_AMBER),
     ]
-    sy = 622.0
-    for slbl, sfrac, sval, notch in sliders:
+    sy = 620.0
+    for slbl, sfrac, sval, notch, scol in sliders:
         p.setPen(TXT_SEC)
-        p.setFont(font(11, True, True))
-        p.drawText(QRectF(36, sy, 68, 36), Qt.AlignmentFlag.AlignVCenter, slbl)
+        p.setFont(font(10, True, True))
+        p.drawText(QRectF(46, sy, 76, 36), Qt.AlignmentFlag.AlignVCenter, slbl)
 
-        bar_x, bar_w = 114.0, W - 266.0
-        draw_rounded_box(p, QRectF(bar_x, sy + 14, bar_w, 8), 4, SLOT)
-        draw_rounded_box(p, QRectF(bar_x, sy + 14, bar_w * sfrac, 8), 4, GREEN)
+        bar_x, bar_w = 132.0, W - 310.0
+        draw_recessed_glass(p, QRectF(bar_x, sy + 13, bar_w, 10), 4.5, BORDER, 1.0)
+        draw_rounded_box(p, QRectF(bar_x + 2, sy + 15, (bar_w - 4) * sfrac, 6), 3.0, scol)
         if notch is not None:
             nx = bar_x + bar_w * notch
-            p.setPen(QPen(TXT_SEC, 2.0))
+            p.setPen(QPen(LED_AMBER, 2.2))
             p.drawLine(QPointF(nx, sy + 5), QPointF(nx, sy + 31))
-        thumb_x = bar_x + bar_w * sfrac
-        p.setBrush(QBrush(GREEN))
-        p.setPen(QPen(QColor("#0B0E14"), 2.0))
-        p.drawEllipse(QPointF(thumb_x, sy + 18), 11, 11)
 
-        p.setPen(TXT_PRI)
-        p.setFont(font(12, True, True))
-        p.drawText(QRectF(W - 140, sy, 108, 36), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, sval)
+        # Sculpted metallic slider cap
+        thumb_x = bar_x + bar_w * sfrac
+        trect = QRectF(thumb_x - 10, sy + 7, 20, 22)
+        tgrad = QLinearGradient(trect.left(), trect.top(), trect.left(), trect.bottom())
+        tgrad.setColorAt(0.0, QColor("#E2DFD7"))
+        tgrad.setColorAt(0.5, QColor("#8D939E"))
+        tgrad.setColorAt(1.0, QColor("#4A4F59"))
+        draw_rounded_box(p, trect, 4.0, QBrush(tgrad), OUTER_SHADOW, 1.5)
+        p.setPen(QPen(QColor("#14161A"), 2.0))
+        p.drawLine(QPointF(thumb_x, sy + 10), QPointF(thumb_x, sy + 26))
+
+        # Smoked-Glass Digital Value Window
+        draw_recessed_glass(p, QRectF(W - 162, sy + 2, 118, 32), 5.0, BORDER, 1.1)
+        p.setPen(LED_AMBER if slbl != "GAIN" else GREEN)
+        p.setFont(font(11, True, True))
+        p.drawText(QRectF(W - 162, sy + 2, 118, 32), Qt.AlignmentFlag.AlignCenter, sval)
         sy += 54.0
 
     p.end()
@@ -737,57 +1184,63 @@ def render_android_timeline() -> QImage:
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-    draw_top_transport_bar(p, W, active_mode="TIMELINE", timecode="01:04.000", bars_beats="BAR 34.1.00")
+    draw_top_meter_bridge(p, W, active_mode="TIMELINE", timecode="01:04.000", bars_beats="BAR 34.1.00")
 
-    # Timeline Utility Bar
-    draw_rounded_box(p, QRectF(14, 84, W - 28, 48), 8, STRIP, BORDER, 1.2)
+    # Brushed Aluminum Timeline Tape-Deck Utility Bar
+    draw_brushed_metal(p, QRectF(14, 86, W - 28, 48), 7.0, CHASSIS_HI, CHASSIS_MID, STRIP)
     t_btns = [
-        ("Loop In", CYAN),
-        ("Loop Out", CYAN),
-        ("Clear Loop", TXT_SEC),
-        ("Zoom -", TXT_PRI),
-        ("Zoom +", TXT_PRI),
-        ("Fit Project", TXT_PRI),
-        ("Follow ON", GREEN),
-        ("Refresh", CYAN),
+        ("LOOP IN", CYAN, False),
+        ("LOOP OUT", CYAN, False),
+        ("CLEAR", TXT_SEC, False),
+        ("ZOOM -", TXT_PRI, False),
+        ("ZOOM +", TXT_PRI, False),
+        ("FIT ALL", TXT_PRI, False),
+        ("FOLLOW", GREEN, True),
+        ("REFRESH", CYAN, False),
     ]
     tx = 24.0
-    for lbl, col in t_btns:
-        bw = 110.0
-        draw_rounded_box(p, QRectF(tx, 92, bw, 32), 6, ELEV, col if col != TXT_PRI else BORDER, 1.2)
-        p.setPen(col)
-        p.setFont(font(10, True, True))
-        p.drawText(QRectF(tx, 92, bw, 32), Qt.AlignmentFlag.AlignCenter, lbl)
-        tx += bw + 10.0
+    for lbl, col, active in t_btns:
+        bw = 104.0
+        draw_backlit_btn(
+            p,
+            QRectF(tx, 94, bw, 32),
+            lbl,
+            active,
+            col,
+            9,
+            inactive_text_col=col if not active else None,
+            inactive_border_col=QColor(41, 182, 246, 140) if (not active and col == CYAN) else None,
+        )
+        tx += bw + 9.0
 
-    p.setPen(TXT_SEC)
+    draw_recessed_glass(p, QRectF(W - 286, 94, 260, 32), 5.0, BORDER, 1.1)
+    p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(W - 320, 84, 294, 48), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "LOOP: 00:48.0 — 01:20.0")
+    p.drawText(QRectF(W - 286, 94, 260, 32), Qt.AlignmentFlag.AlignCenter, "LOOP  00:48.0 — 01:20.0")
 
     # Timeline Workspace Frame
     hdr_w = 224.0
     tl_x = 14.0 + hdr_w
-    tl_y = 144.0
+    tl_y = 146.0
     tl_w = W - 28.0 - hdr_w
-    tl_h = H - tl_y - 16.0
+    tl_h = H - tl_y - 14.0
     ruler_h = 68.0
     total_sec = 140.0
 
     def sec_to_x(sec: float) -> float:
         return tl_x + (sec / total_sec) * tl_w
 
-    draw_rounded_box(p, QRectF(14, tl_y, W - 28, tl_h), 10, SLOT, BORDER, 1.3)
+    draw_recessed_glass(p, QRectF(14, tl_y, W - 28, tl_h), 9.0, BORDER, 1.4)
 
-    # Top-left Track Header Corner
-    draw_rounded_box(p, QRectF(14, tl_y, hdr_w, ruler_h), 0, STRIP, BORDER, 1.0)
-    p.setPen(TXT_SEC)
+    # Top-left Brushed Track Header Corner
+    draw_brushed_metal(p, QRectF(14, tl_y, hdr_w, ruler_h), 0.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(26, tl_y, hdr_w - 20, ruler_h), Qt.AlignmentFlag.AlignVCenter, "TRACKS (6)")
+    p.drawText(QRectF(26, tl_y, hdr_w - 20, ruler_h), Qt.AlignmentFlag.AlignVCenter, "TRACKS (6)  •  TAPE VIEW")
 
     # Top Interactive Ruler (Regions + Time ticks + Markers)
-    draw_rounded_box(p, QRectF(tl_x, tl_y, tl_w, ruler_h), 0, QColor("#151922"), BORDER, 1.0)
+    draw_rounded_box(p, QRectF(tl_x, tl_y, tl_w, ruler_h), 0, QColor("#15181E"), BORDER, 1.0)
 
-    # Regions bar
     regions = [
         ("Intro", 0, 16, "#00897B"),
         ("Verse 1", 16, 48, "#1E88E5"),
@@ -798,31 +1251,28 @@ def render_android_timeline() -> QImage:
     for rname, rs, re, rcol in regions:
         rx1, rx2 = sec_to_x(rs), sec_to_x(re)
         draw_rounded_box(p, QRectF(rx1 + 1, tl_y + 4, rx2 - rx1 - 2, 22), 4, QColor(rcol))
-        p.setPen(QColor("#FFFFFF"))
+        p.setPen(QColor("#F7F4EC"))
         p.setFont(font(9, True))
         p.drawText(QRectF(rx1 + 8, tl_y + 4, rx2 - rx1 - 12, 22), Qt.AlignmentFlag.AlignVCenter, rname)
 
-    # Time ticks every 10s (stop before far right border so last label never clips)
     for sec in range(0, int(total_sec), 10):
         xx = sec_to_x(sec)
-        p.setPen(QPen(BORDER, 1.0))
+        p.setPen(QPen(QColor(52, 57, 66, 145), 1.0))
         p.drawLine(QPointF(xx, tl_y + 28), QPointF(xx, tl_y + tl_h))
         mm, ss = sec // 60, sec % 60
         p.setPen(TXT_SEC)
         p.setFont(font(9, False, True))
         p.drawText(QRectF(xx + 4, tl_y + 30, 54, 18), Qt.AlignmentFlag.AlignVCenter, f"{mm:02d}:{ss:02d}")
 
-    # Markers flags
-    for m_id, m_name, m_sec, m_col in [(1, "Drop", 48, "#FFB300"), (2, "Solo", 92, "#00E5FF")]:
+    for m_id, m_name, m_sec, m_col in [(1, "Drop", 48, "#FFB300"), (2, "Solo", 92, "#29B6F6")]:
         mx = sec_to_x(m_sec)
         p.setPen(QPen(QColor(m_col), 1.6))
         p.drawLine(QPointF(mx, tl_y + 48), QPointF(mx, tl_y + tl_h))
-        draw_rounded_box(p, QRectF(mx, tl_y + 48, 62, 18), 3, QColor(m_col))
-        p.setPen(QColor("#0B0E14"))
+        draw_rounded_box(p, QRectF(mx, tl_y + 48, 64, 18), 3, QColor(m_col))
+        p.setPen(QColor("#0A0B0E"))
         p.setFont(font(8, True, True))
         p.drawText(QRectF(mx + 4, tl_y + 48, 56, 18), Qt.AlignmentFlag.AlignVCenter, f"M{m_id} {m_name}")
 
-    # Track Lanes & Media Item Clips
     lanes = [
         (1, "Lead Vocal", "#E53935", False, False, [(16, 30, "Vox_Verse1_Take4.wav", False), (48, 32, "Vox_Chorus1_Main.wav", False), (84, 26, "Vox_Bridge_Comp.wav", False)]),
         (2, "Drums Kit", "#FB8C00", False, False, [(0, 16, "Drums_Intro.wav", False), (16, 64, "Drums_MainGroove.wav", False), (80, 52, "Drums_BridgeOut.wav", False)]),
@@ -837,40 +1287,38 @@ def render_android_timeline() -> QImage:
         ly = tl_y + ruler_h + li * lane_h
         col = QColor(t_col)
 
-        # Sticky left header
-        draw_rounded_box(p, QRectF(14, ly, hdr_w, lane_h), 0, STRIP if li % 2 == 0 else QColor("#181C24"), BORDER, 1.0)
+        # Brushed Gunmetal Sticky Left Track Header
+        draw_brushed_metal(
+            p,
+            QRectF(14, ly, hdr_w, lane_h),
+            0.0,
+            QColor("#2A2E35") if li % 2 == 0 else QColor("#24282E"),
+            QColor("#202329") if li % 2 == 0 else QColor("#1B1E23"),
+            STRIP,
+        )
         draw_rounded_box(p, QRectF(15, ly + 2, 6, lane_h - 4), 2, col)
         p.setPen(TXT_SEC)
-        p.setFont(font(9, True, True))
-        p.drawText(QRectF(28, ly + 10, 36, 20), Qt.AlignmentFlag.AlignVCenter, f"#{t_idx}")
+        p.setFont(font(8, True, True))
+        p.drawText(QRectF(28, ly + 10, 44, 18), Qt.AlignmentFlag.AlignVCenter, f"CH {t_idx:02d}")
         p.setPen(TXT_PRI)
         p.setFont(font(11, True))
-        p.drawText(QRectF(28, ly + 32, 130, 26), Qt.AlignmentFlag.AlignVCenter, t_name)
+        p.drawText(QRectF(28, ly + 32, 126, 26), Qt.AlignmentFlag.AlignVCenter, t_name)
 
-        # Compact M/S buttons on sticky track header
-        draw_rounded_box(p, QRectF(162, ly + 24, 28, 28), 5, RED if is_m else ELEV, RED if is_m else BORDER, 1.1)
-        p.setPen(QColor("#0B0E14") if is_m else TXT_SEC)
-        p.setFont(font(9, True, True))
-        p.drawText(QRectF(162, ly + 24, 28, 28), Qt.AlignmentFlag.AlignCenter, "M")
+        # SSL Backlit Compact M / S buttons
+        draw_backlit_btn(p, QRectF(160, ly + 26, 28, 28), "M", is_m, RED, 9)
+        draw_backlit_btn(p, QRectF(193, ly + 26, 28, 28), "S", is_s, AMBER, 9)
 
-        draw_rounded_box(p, QRectF(195, ly + 24, 28, 28), 5, AMBER if is_s else ELEV, AMBER if is_s else BORDER, 1.1)
-        p.setPen(QColor("#0B0E14") if is_s else TXT_SEC)
-        p.drawText(QRectF(195, ly + 24, 28, 28), Qt.AlignmentFlag.AlignCenter, "S")
-
-        # Lane separator
-        p.setPen(QPen(BORDER, 1.0))
+        p.setPen(QPen(QColor(52, 57, 66, 140), 1.0))
         p.drawLine(QPointF(tl_x, ly + lane_h), QPointF(tl_x + tl_w, ly + lane_h))
 
-        # Media item clips with stylized waveform lines
         for c_start, c_len, c_name, c_muted in clips:
             cx1, cx2 = sec_to_x(c_start), sec_to_x(c_start + c_len)
             clip_rect = QRectF(cx1 + 2, ly + 8, max(20.0, cx2 - cx1 - 4), lane_h - 16)
-            fill_col = QColor(col.red(), col.green(), col.blue(), 65 if c_muted else 135)
+            fill_col = QColor(col.red(), col.green(), col.blue(), 62 if c_muted else 132)
             draw_rounded_box(p, clip_rect, 6, fill_col, col if not c_muted else TXT_MUT, 1.3)
 
-            # Stylized waveform inside clip
             mid_y = clip_rect.center().y() + 6
-            p.setPen(QPen(QColor(255, 255, 255, 55 if c_muted else 115), 1.3))
+            p.setPen(QPen(QColor(230, 226, 216, 55 if c_muted else 120), 1.3))
             wx = clip_rect.left() + 8
             k = 0
             while wx < clip_rect.right() - 8:
@@ -879,31 +1327,33 @@ def render_android_timeline() -> QImage:
                 wx += 5
                 k += 1
 
-            p.setPen(TXT_MUT if c_muted else QColor("#FFFFFF"))
+            p.setPen(TXT_MUT if c_muted else QColor("#F7F4EC"))
             p.setFont(font(9, True))
             tag = f"[M] {c_name}" if c_muted else c_name
             p.drawText(QRectF(clip_rect.left() + 8, clip_rect.top() + 3, clip_rect.width() - 14, 18), Qt.AlignmentFlag.AlignVCenter, tag)
 
-    # Active Cyan Loop Selection Overlay (48s..80s) + Draggable L/R handles
+    # Active Cyan Loop Selection Overlay (48s..80s)
     lx1, lx2 = sec_to_x(48), sec_to_x(80)
-    draw_rounded_box(p, QRectF(lx1, tl_y + ruler_h, lx2 - lx1, tl_h - ruler_h), 0, QColor(0, 229, 255, 32))
+    draw_rounded_box(p, QRectF(lx1, tl_y + ruler_h, lx2 - lx1, tl_h - ruler_h), 0, QColor(41, 182, 246, 28))
     p.setPen(QPen(CYAN, 2.2))
     p.drawLine(QPointF(lx1, tl_y), QPointF(lx1, tl_y + tl_h))
     p.drawLine(QPointF(lx2, tl_y), QPointF(lx2, tl_y + tl_h))
     draw_rounded_box(p, QRectF(lx1 - 8, tl_y + 24, 16, 22), 4, CYAN)
     draw_rounded_box(p, QRectF(lx2 - 8, tl_y + 24, 16, 22), 4, CYAN)
 
-    # Real-time Bright Playhead Line (at 64s)
+    # Glowing Crimson / Amber Tape-Deck Playhead Needle (at 64s)
     ph_x = sec_to_x(64)
-    p.setPen(QPen(QColor("#FFFFFF"), 2.6))
+    p.setPen(QPen(QColor(255, 23, 68, 72), 8.0))
+    p.drawLine(QPointF(ph_x, tl_y), QPointF(ph_x, tl_y + tl_h))
+    p.setPen(QPen(CRIMSON, 2.6))
     p.drawLine(QPointF(ph_x, tl_y), QPointF(ph_x, tl_y + tl_h))
     tri = QPainterPath()
-    tri.moveTo(ph_x - 9, tl_y)
-    tri.lineTo(ph_x + 9, tl_y)
-    tri.lineTo(ph_x, tl_y + 13)
+    tri.moveTo(ph_x - 10, tl_y)
+    tri.lineTo(ph_x + 10, tl_y)
+    tri.lineTo(ph_x, tl_y + 14)
     tri.closeSubpath()
-    p.setBrush(QBrush(CYAN))
-    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(LED_AMBER))
+    p.setPen(QPen(CRIMSON, 1.5))
     p.drawPath(tri)
 
     p.end()
@@ -911,71 +1361,68 @@ def render_android_timeline() -> QImage:
 
 
 def render_android_inputs_qr() -> QImage:
-    """Renders dual-panel showcase: Track Input Picker (left) + Connection & QR Quick-Connect (right)."""
+    """Renders dual-panel v2.0.0 Brushed Rack Showcase: Track Input Picker (left) + QR Quick-Connect (right)."""
     W, H = 1440, 810
     img = QImage(W, H, QImage.Format.Format_ARGB32)
     img.fill(BG)
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-    # --- Left Panel: Track Input Picker Sheet (MIDI + Audio Mono/Stereo/None) ---
+    # --- Left Panel: Track Input Picker Rack Module ---
     lx, ly, lw, lh = 22.0, 22.0, 748.0, H - 44.0
-    draw_rounded_box(p, QRectF(lx, ly, lw, lh), 14, STRIP, BORDER, 1.5)
+    draw_brushed_metal(p, QRectF(lx, ly, lw, lh), 12.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    draw_hex_screw(p, lx + 14, ly + 14, 4.2)
+    draw_hex_screw(p, lx + lw - 14, ly + 14, 4.2)
+    draw_hex_screw(p, lx + 14, ly + lh - 14, 4.2)
+    draw_hex_screw(p, lx + lw - 14, ly + lh - 14, 4.2)
 
     p.setBrush(QBrush(QColor("#8E24AA")))
     p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(QPointF(lx + 30, ly + 42), 8, 8)
-    p.setPen(TXT_SEC)
+    p.drawEllipse(QPointF(lx + 38, ly + 44), 8, 8)
+    p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(lx + 48, ly + 18, 420, 18), Qt.AlignmentFlag.AlignVCenter, "TRACK #8 RECORDING INPUT")
+    p.drawText(QRectF(lx + 56, ly + 18, 420, 18), Qt.AlignmentFlag.AlignVCenter, "CH 08  •  RECORDING INPUT PATCHBAY")
     p.setPen(TXT_PRI)
     p.setFont(font(16, True))
-    p.drawText(QRectF(lx + 48, ly + 36, 420, 26), Qt.AlignmentFlag.AlignVCenter, "Prophet Pad")
+    p.drawText(QRectF(lx + 56, ly + 38, 420, 26), Qt.AlignmentFlag.AlignVCenter, "Prophet Pad")
     p.setPen(CYAN)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(lx + 48, ly + 64, 520, 20), Qt.AlignmentFlag.AlignVCenter, "Active: MIDI: Arturia KeyLab 61 (Ch 1)")
+    p.drawText(QRectF(lx + 56, ly + 66, 540, 20), Qt.AlignmentFlag.AlignVCenter, "Active: MIDI: Arturia KeyLab 61 (Ch 1)")
 
-    # Segmented tabs: Mono | Stereo | MIDI (active) | None
-    tab_y = ly + 98
-    draw_rounded_box(p, QRectF(lx + 18, tab_y, lw - 36, 44), 9, SLOT, BORDER, 1.2)
-    tab_w = (lw - 48) / 4.0
-    for ti, tlbl in enumerate(["Mono", "Stereo", "MIDI", "None"]):
-        tx = lx + 24 + ti * tab_w
+    # Segmented Rack Mode Tabs: MONO | STEREO | MIDI (active) | NONE
+    tab_y = ly + 100
+    draw_recessed_glass(p, QRectF(lx + 20, tab_y, lw - 40, 44), 7.0, BORDER, 1.2)
+    tab_w = (lw - 52) / 4.0
+    for ti, tlbl in enumerate(["MONO", "STEREO", "MIDI", "NONE"]):
+        tx = lx + 26 + ti * tab_w
         act = tlbl == "MIDI"
-        if act:
-            draw_rounded_box(p, QRectF(tx, tab_y + 4, tab_w - 4, 36), 7, QColor(0, 229, 255, 56), CYAN, 1.3)
-        p.setPen(CYAN if act else TXT_SEC)
-        p.setFont(font(11, True, True))
-        p.drawText(QRectF(tx, tab_y + 4, tab_w - 4, 36), Qt.AlignmentFlag.AlignCenter, tlbl)
+        draw_backlit_btn(p, QRectF(tx, tab_y + 5, tab_w - 4, 34), tlbl, act, CYAN, 10)
 
-    # MIDI Channel selector grid
-    ch_y = tab_y + 58
-    draw_rounded_box(p, QRectF(lx + 18, ch_y, lw - 36, 150), 10, ELEV, BORDER, 1.2)
-    p.setPen(TXT_SEC)
+    # MIDI Channel selector rack bay
+    ch_y = tab_y + 56
+    draw_recessed_glass(p, QRectF(lx + 20, ch_y, lw - 40, 114), 8.0, BORDER, 1.2)
+    p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(lx + 32, ch_y + 10, 200, 20), Qt.AlignmentFlag.AlignVCenter, "MIDI CHANNEL")
+    p.drawText(QRectF(lx + 34, ch_y + 10, 220, 20), Qt.AlignmentFlag.AlignVCenter, "MIDI CHANNEL ROUTING")
     p.setPen(CYAN)
-    p.drawText(QRectF(lx + lw - 180, ch_y + 10, 148, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "Channel 1")
+    p.drawText(QRectF(lx + lw - 184, ch_y + 10, 148, 20), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "CHANNEL 1")
 
-    chips = ["All Channels"] + [f"Ch {i}" for i in range(1, 17)]
-    cx, cy_c = lx + 32, ch_y + 40
+    chips = ["ALL CH"] + [f"CH {i}" for i in range(1, 17)]
+    cx, cy_c = lx + 34, ch_y + 38
     for chip in chips:
-        cw = 114.0 if chip == "All Channels" else 62.0
-        if cx + cw > lx + lw - 28:
-            cx = lx + 32
-            cy_c += 34.0
-        act = chip == "Ch 1"
-        draw_rounded_box(p, QRectF(cx, cy_c, cw, 28), 6, QColor(0, 229, 255, 58) if act else STRIP, CYAN if act else BORDER, 1.2)
-        p.setPen(CYAN if act else TXT_SEC)
-        p.setFont(font(9, True, True))
-        p.drawText(QRectF(cx, cy_c, cw, 28), Qt.AlignmentFlag.AlignCenter, chip)
+        cw = 92.0 if chip == "ALL CH" else 63.0
+        if cx + cw > lx + lw - 30:
+            cx = lx + 34
+            cy_c += 35.0
+        act = chip == "CH 1"
+        draw_backlit_btn(p, QRectF(cx, cy_c, cw, 28), chip, act, CYAN, 9)
         cx += cw + 7.0
 
-    # MIDI Device Options List
-    dev_y = ch_y + 168
-    p.setPen(TXT_SEC)
+    # MIDI Input Device Bays
+    dev_y = ch_y + 132
+    p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(lx + 22, dev_y, 260, 20), Qt.AlignmentFlag.AlignVCenter, "MIDI INPUT DEVICE")
+    p.drawText(QRectF(lx + 24, dev_y, 260, 20), Qt.AlignmentFlag.AlignVCenter, "MIDI INPUT DEVICE")
 
     midi_rows = [
         ("ALL", "All MIDI Inputs", "Receives from every enabled MIDI port (Ch 1 • 6113)", False),
@@ -985,65 +1432,64 @@ def render_android_inputs_qr() -> QImage:
     ]
     ry = dev_y + 28
     for badge, title, sub, active in midi_rows:
-        draw_rounded_box(
+        draw_brushed_metal(
             p,
-            QRectF(lx + 18, ry, lw - 36, 72),
-            9,
-            QColor(0, 229, 255, 42) if active else ELEV,
-            CYAN if active else BORDER,
-            1.8 if active else 1.2,
+            QRectF(lx + 20, ry, lw - 40, 80),
+            8.0,
+            QColor("#323842") if active else CHASSIS_HI,
+            QColor("#252B34") if active else ELEV,
+            STRIP,
+            CYAN if active else None,
         )
-        draw_rounded_box(p, QRectF(lx + 30, ry + 18, 54, 36), 6, QColor(0, 229, 255, 60) if active else SLOT)
+        draw_recessed_glass(p, QRectF(lx + 32, ry + 22, 54, 36), 5.0, CYAN if active else BORDER, 1.1)
         p.setPen(CYAN if active else TXT_SEC)
         p.setFont(font(10, True, True))
-        p.drawText(QRectF(lx + 30, ry + 18, 54, 36), Qt.AlignmentFlag.AlignCenter, badge)
-        p.setPen(QColor("#FFFFFF") if active else TXT_PRI)
+        p.drawText(QRectF(lx + 32, ry + 22, 54, 36), Qt.AlignmentFlag.AlignCenter, badge)
+        p.setPen(QColor("#F7F4EC") if active else TXT_PRI)
         p.setFont(font(13, True))
-        p.drawText(QRectF(lx + 96, ry + 12, lw - 180, 24), Qt.AlignmentFlag.AlignVCenter, title)
+        p.drawText(QRectF(lx + 98, ry + 16, lw - 186, 24), Qt.AlignmentFlag.AlignVCenter, title)
         p.setPen(TXT_MUT)
         p.setFont(font(9, False, True))
-        p.drawText(QRectF(lx + 96, ry + 38, lw - 180, 20), Qt.AlignmentFlag.AlignVCenter, sub)
-        if active:
-            p.setPen(CYAN)
-            p.setFont(font(16, True))
-            p.drawText(QRectF(lx + lw - 66, ry, 40, 72), Qt.AlignmentFlag.AlignCenter, "✓")
-        ry += 82.0
+        p.drawText(QRectF(lx + 98, ry + 42, lw - 186, 20), Qt.AlignmentFlag.AlignVCenter, sub)
+        draw_led_dot(p, lx + lw - 46, ry + 40, 5.5, CYAN, active)
+        ry += 91.0
 
-    # --- Right Panel: QR Quick-Connect & Connection Settings Card ---
+    # --- Right Panel: QR Quick-Connect & Connection Settings Rack Module ---
     rx, ry0, rw, rh = 792.0, 22.0, W - 814.0, H - 44.0
-    draw_rounded_box(p, QRectF(rx, ry0, rw, rh), 14, STRIP, BORDER, 1.5)
+    draw_brushed_metal(p, QRectF(rx, ry0, rw, rh), 12.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    draw_hex_screw(p, rx + 14, ry0 + 14, 4.2)
+    draw_hex_screw(p, rx + rw - 14, ry0 + 14, 4.2)
+    draw_hex_screw(p, rx + 14, ry0 + rh - 14, 4.2)
+    draw_hex_screw(p, rx + rw - 14, ry0 + rh - 14, 4.2)
 
-    # Top branding header with real ReaMix logo
     logo_path = REPO_ROOT / "branding" / "reamix_logo.png"
     if logo_path.is_file():
-        logo_q = QImage(str(logo_path)).scaled(46, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        p.drawImage(QPointF(rx + 22, ry0 + 20), logo_q)
+        logo_q = QImage(str(logo_path)).scaled(
+            46, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+        )
+        p.drawImage(QPointF(rx + 28, ry0 + 22), logo_q)
     p.setPen(TXT_PRI)
     p.setFont(font(15, True))
-    p.drawText(QRectF(rx + 80, ry0 + 20, rw - 100, 24), Qt.AlignmentFlag.AlignVCenter, "Quick-Connect & Pairing")
-    p.setPen(TXT_SEC)
-    p.setFont(font(10, False, True))
-    p.drawText(QRectF(rx + 80, ry0 + 44, rw - 100, 20), Qt.AlignmentFlag.AlignVCenter, "ReaMix Remote  •  QR & USB Mode")
+    p.drawText(QRectF(rx + 86, ry0 + 20, rw - 106, 24), Qt.AlignmentFlag.AlignVCenter, "Quick-Connect & Pairing")
+    p.setPen(LED_AMBER)
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(rx + 86, ry0 + 46, rw - 106, 20), Qt.AlignmentFlag.AlignVCenter, "REAMIX REMOTE v2.0.0  •  ANALOG CONSOLE")
 
-    # Prominent "Scan PC QR Code" button
-    draw_rounded_box(p, QRectF(rx + 20, ry0 + 84, rw - 40, 48), 9, QColor(0, 229, 255, 48), CYAN, 1.6)
-    p.setPen(CYAN)
-    p.setFont(font(13, True))
-    p.drawText(QRectF(rx + 20, ry0 + 84, rw - 40, 48), Qt.AlignmentFlag.AlignCenter, "Scan PC QR Code")
+    # Prominent Backlit "SCAN PC QR CODE" Hardware Button
+    draw_backlit_btn(p, QRectF(rx + 22, ry0 + 84, rw - 44, 48), "SCAN PC QR CODE", True, CYAN, 12)
 
-    # Cyan QR Viewfinder Preview Box
-    vf_y = ry0 + 148
+    # Smoked-Glass QR Viewfinder Window
+    vf_y = ry0 + 146
     vf_h = 330.0
-    draw_rounded_box(p, QRectF(rx + 20, vf_y, rw - 40, vf_h), 12, QColor("#0B0E14"), BORDER, 1.3)
+    draw_recessed_glass(p, QRectF(rx + 22, vf_y, rw - 44, vf_h), 10.0, BORDER, 1.4)
     frame_s = 216.0
     fx = rx + (rw - frame_s) / 2.0
-    fy = vf_y + 40.0
-    draw_rounded_box(p, QRectF(fx, fy, frame_s, frame_s), 10, QColor("#141922"), QColor(0, 229, 255, 95), 1.4)
+    fy = vf_y + 38.0
+    draw_rounded_box(p, QRectF(fx, fy, frame_s, frame_s), 9.0, QColor("#12151B"), QColor(41, 182, 246, 110), 1.4)
 
-    # Stylized QR pattern inside viewfinder
     qr_m = 28.0
     qr_inner = frame_s - qr_m * 2
-    draw_rounded_box(p, QRectF(fx + qr_m, fy + qr_m, qr_inner, qr_inner), 6, QColor("#FFFFFF"))
+    draw_rounded_box(p, QRectF(fx + qr_m, fy + qr_m, qr_inner, qr_inner), 5.0, QColor("#F5F3EE"))
     cell = qr_inner / 15.0
     for gx_i in range(15):
         for gy_i in range(15):
@@ -1058,11 +1504,10 @@ def render_android_inputs_qr() -> QImage:
             if (gx_i == 2 and gy_i == 2) or (gx_i == 12 and gy_i == 2) or (gx_i == 2 and gy_i == 12):
                 bit = True
             if bit:
-                p.setBrush(QBrush(QColor("#0B0E14")))
+                p.setBrush(QBrush(QColor("#090A0C")))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.drawRect(QRectF(fx + qr_m + gx_i * cell + 2, fy + qr_m + gy_i * cell + 2, cell - 1, cell - 1))
 
-    # Corner viewfinder brackets + cyan scan line
     clen = 28.0
     p.setPen(QPen(CYAN, 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     p.drawLine(QPointF(fx, fy + clen), QPointF(fx, fy))
@@ -1073,50 +1518,162 @@ def render_android_inputs_qr() -> QImage:
     p.drawLine(QPointF(fx, fy + frame_s), QPointF(fx + clen, fy + frame_s))
     p.drawLine(QPointF(fx + frame_s - clen, fy + frame_s), QPointF(fx + frame_s, fy + frame_s))
     p.drawLine(QPointF(fx + frame_s, fy + frame_s), QPointF(fx + frame_s, fy + frame_s - clen))
-    p.setPen(QPen(QColor(0, 229, 255, 220), 2.5))
+    p.setPen(QPen(PHOSPHOR, 2.5))
     p.drawLine(QPointF(fx + 10, fy + frame_s * 0.48), QPointF(fx + frame_s - 10, fy + frame_s * 0.48))
 
-    p.setPen(CYAN)
+    p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
     p.drawText(QRectF(rx + 30, vf_y + vf_h - 46, rw - 60, 32), Qt.AlignmentFlag.AlignCenter, "reamix://connect?host=192.168.1.42&port=8080")
 
-    # Auto-filled Host / Port & Connected diagnostic banner
+    # Smoked-Glass Host IP & Port Readout Bays
     fy2 = vf_y + vf_h + 18
-    draw_rounded_box(p, QRectF(rx + 20, fy2, rw - 170, 56), 8, ELEV, CYAN, 1.3)
-    p.setPen(CYAN)
-    p.setFont(font(9, True, True))
-    p.drawText(QRectF(rx + 32, fy2 + 6, 200, 16), Qt.AlignmentFlag.AlignVCenter, "HOST IP ADDRESS")
+    draw_recessed_glass(p, QRectF(rx + 22, fy2, rw - 174, 56), 7.0, CYAN, 1.3)
+    p.setPen(LED_AMBER)
+    p.setFont(font(8, True, True))
+    p.drawText(QRectF(rx + 34, fy2 + 6, 200, 16), Qt.AlignmentFlag.AlignVCenter, "HOST IP ADDRESS")
     p.setPen(TXT_PRI)
     p.setFont(font(13, True, True))
-    p.drawText(QRectF(rx + 32, fy2 + 24, 240, 26), Qt.AlignmentFlag.AlignVCenter, "192.168.1.42")
+    p.drawText(QRectF(rx + 34, fy2 + 24, 240, 26), Qt.AlignmentFlag.AlignVCenter, "192.168.1.42")
 
-    draw_rounded_box(p, QRectF(rx + rw - 140, fy2, 120, 56), 8, ELEV, BORDER, 1.2)
+    draw_recessed_glass(p, QRectF(rx + rw - 142, fy2, 120, 56), 7.0, BORDER, 1.2)
     p.setPen(TXT_SEC)
-    p.setFont(font(9, True, True))
-    p.drawText(QRectF(rx + rw - 128, fy2 + 6, 96, 16), Qt.AlignmentFlag.AlignVCenter, "PORT")
-    p.setPen(TXT_PRI)
+    p.setFont(font(8, True, True))
+    p.drawText(QRectF(rx + rw - 130, fy2 + 6, 96, 16), Qt.AlignmentFlag.AlignVCenter, "PORT")
+    p.setPen(LED_AMBER)
     p.setFont(font(13, True, True))
-    p.drawText(QRectF(rx + rw - 128, fy2 + 24, 96, 26), Qt.AlignmentFlag.AlignVCenter, "8080")
+    p.drawText(QRectF(rx + rw - 130, fy2 + 24, 96, 26), Qt.AlignmentFlag.AlignVCenter, "8080")
 
-    # Green Connected Feedback Banner
+    # Smoked-Glass Emerald Connected Banner with Hardware LED
     by2 = fy2 + 72
-    draw_rounded_box(p, QRectF(rx + 20, by2, rw - 40, 56), 9, QColor(0, 230, 118, 36), GREEN, 1.4)
+    draw_recessed_glass(p, QRectF(rx + 22, by2, rw - 44, 56), 7.5, GREEN, 1.4)
+    draw_led_dot(p, rx + 42, by2 + 28, 5.5, GREEN, True)
     p.setPen(GREEN)
     p.setFont(font(11, True))
-    p.drawText(QRectF(rx + 34, by2 + 6, rw - 68, 22), Qt.AlignmentFlag.AlignVCenter, "✓ Connected to 192.168.1.42:8080 (14 ms)")
+    p.drawText(QRectF(rx + 58, by2 + 6, rw - 90, 22), Qt.AlignmentFlag.AlignVCenter, "Connected to 192.168.1.42:8080 (14 ms)")
     p.setPen(TXT_PRI)
     p.setFont(font(10, False, True))
-    p.drawText(QRectF(rx + 34, by2 + 28, rw - 68, 22), Qt.AlignmentFlag.AlignVCenter, "REAPER WebRC Online  •  ReaMix Bridge v2.6 Active")
+    p.drawText(QRectF(rx + 58, by2 + 28, rw - 90, 22), Qt.AlignmentFlag.AlignVCenter, "REAPER WebRC Online  •  ReaMix Bridge v2.6 Active")
 
-    # Mode selector pills (Wi-Fi / USB ADB / USB Tether)
+    # Rack Mode Switches (WI-FI LAN / USB ADB / USB TETHER)
     my = by2 + 72
-    mw = (rw - 56) / 3.0
-    for mi, (mlbl, act) in enumerate([("Wi-Fi LAN", True), ("USB (ADB)", False), ("USB Tether", False)]):
-        mx = rx + 20 + mi * (mw + 8)
-        draw_rounded_box(p, QRectF(mx, my, mw, 44), 8, QColor(0, 229, 255, 48) if act else ELEV, CYAN if act else BORDER, 1.4)
-        p.setPen(CYAN if act else TXT_SEC)
-        p.setFont(font(10, True, True))
-        p.drawText(QRectF(mx, my, mw, 44), Qt.AlignmentFlag.AlignCenter, mlbl)
+    mw = (rw - 60) / 3.0
+    for mi, (mlbl, act) in enumerate([("WI-FI LAN", True), ("USB (ADB)", False), ("USB TETHER", False)]):
+        mx = rx + 22 + mi * (mw + 8)
+        draw_backlit_btn(p, QRectF(mx, my, mw, 44), mlbl, act, CYAN, 10)
+
+    p.end()
+    return img
+
+
+def render_feature_banner(mixer_img: QImage, eq_img: QImage) -> QImage:
+    """Renders 1024x500 v2.0.0 Analog Console hero banner for docs/images/banner.png & Play Store."""
+    W, H = 1024, 500
+    img = QImage(W, H, QImage.Format.Format_ARGB32)
+    img.fill(BG)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+    # Brushed gunmetal studio backdrop with warm console glow
+    bg_grad = QLinearGradient(0, 0, W, H)
+    bg_grad.setColorAt(0.0, QColor("#181B20"))
+    bg_grad.setColorAt(0.55, QColor("#121519"))
+    bg_grad.setColorAt(1.0, QColor("#0B0D10"))
+    p.fillRect(0, 0, W, H, QBrush(bg_grad))
+
+    # Subtle studio grid lines
+    p.setPen(QPen(QColor(255, 255, 255, 8), 1.0))
+    for gx in range(0, W, 36):
+        p.drawLine(gx, 0, gx, H)
+    for gy in range(0, H, 36):
+        p.drawLine(0, gy, W, gy)
+
+    # Top anodized cyan-to-amber studio accent rail
+    top_grad = QLinearGradient(0, 0, W, 0)
+    top_grad.setColorAt(0.0, PHOSPHOR)
+    top_grad.setColorAt(0.5, CYAN)
+    top_grad.setColorAt(1.0, LED_AMBER)
+    p.fillRect(0, 0, W, 4, QBrush(top_grad))
+
+    # Left-side walnut accent trim strip
+    draw_walnut_cheek(p, QRectF(0, 4, 8, H - 4), is_left=True)
+
+    # App Logo Badge
+    logo_path = REPO_ROOT / "branding" / "reamix_logo.png"
+    draw_brushed_metal(p, QRectF(42, 46, 94, 94), 20.0, CHASSIS_HI, CHASSIS_MID, STRIP, CYAN)
+    if logo_path.is_file():
+        logo_q = QImage(str(logo_path)).scaled(
+            74, 74, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+        )
+        p.drawImage(QPointF(52, 56), logo_q)
+
+    # Eyebrow + Title
+    p.setPen(LED_AMBER)
+    p.setFont(font(10, True, True))
+    p.drawText(QRectF(154, 54, 340, 20), Qt.AlignmentFlag.AlignVCenter, "BIBERZAHI RECORDS  •  COCKOS REAPER")
+    p.setPen(TXT_PRI)
+    p.setFont(font(30, True))
+    p.drawText(QRectF(152, 74, 360, 46), Qt.AlignmentFlag.AlignVCenter, "ReaMix Remote")
+    p.setPen(CYAN)
+    p.setFont(font(10, True, True))
+    p.drawText(QRectF(154, 122, 340, 20), Qt.AlignmentFlag.AlignVCenter, "v2.0  •  ANALOG STUDIO CONSOLE EDITION")
+
+    # Tagline & description
+    p.setPen(TXT_PRI)
+    p.setFont(font(16, True))
+    p.drawText(QRectF(44, 174, 446, 30), Qt.AlignmentFlag.AlignVCenter, "Wireless & USB Analog Console for REAPER")
+    p.setPen(TXT_SEC)
+    p.setFont(font(11, False))
+    p.drawText(
+        QRectF(44, 210, 444, 68),
+        Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
+        "Sculpted 3D console faders, knurled rotary pan knobs, 20-segment LED VU ladders, CRT ReaEQ graph, timeline scrubbing & 1-second QR pairing.",
+    )
+
+    # 2x2 Hardware LED Feature Pills
+    pills = [
+        (44, 304, "3D ANALOG MIXER", CYAN),
+        (246, 304, "CRT REAEQ & FX", GREEN),
+        (44, 356, "TIMELINE & LOOP", LED_AMBER),
+        (246, 356, "WI-FI QR & USB ~3ms", PHOSPHOR),
+    ]
+    for px, py, plbl, pcol in pills:
+        draw_recessed_glass(p, QRectF(px, py, 190, 40), 7.0, QColor(pcol.red(), pcol.green(), pcol.blue(), 150), 1.3)
+        draw_led_dot(p, px + 18, py + 20, 4.2, pcol, True)
+        p.setPen(TXT_PRI)
+        p.setFont(font(9, True, True))
+        p.drawText(QRectF(px + 32, py, 150, 40), Qt.AlignmentFlag.AlignVCenter, plbl)
+
+    # Footer metadata
+    p.setPen(TXT_MUT)
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(44, 434, 440, 22), Qt.AlignmentFlag.AlignVCenter, "ANDROID 8.0+   •   ZERO ADS   •   LOCAL LAN & USB ONLY")
+
+    # Right-side angled device frames showcasing real v2.0.0 EQ & Mixer screenshots
+    def draw_device_shot(shot: QImage, cx: float, cy: float, w: float, h: float, angle: float, bdr_col: QColor) -> None:
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(angle)
+        frame = QRectF(-w / 2.0, -h / 2.0, w, h)
+        # Drop shadow
+        draw_rounded_box(p, frame.translated(6, 10), 16.0, QColor(0, 0, 0, 170))
+        # Metallic tablet bezel
+        draw_rounded_box(p, frame, 14.0, QColor("#0E1014"), bdr_col, 2.2)
+        inner = frame.adjusted(7, 7, -7, -7)
+        clip = QPainterPath()
+        clip.addRoundedRect(inner, 9.0, 9.0)
+        p.setClipPath(clip)
+        scaled = shot.scaled(
+            int(inner.width()),
+            int(inner.height()),
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        p.drawImage(inner.topLeft(), scaled)
+        p.restore()
+
+    draw_device_shot(eq_img, 762, 162, 466, 262, -2.8, PHOSPHOR)
+    draw_device_shot(mixer_img, 744, 344, 490, 276, 1.8, LED_AMBER)
 
     p.end()
     return img
@@ -1127,9 +1684,12 @@ def save_qimage(qimg: QImage, name: str) -> None:
     png_path = OUT_DIR / f"{name}.png"
     qimg.save(str(png_path), "PNG")
 
+    pil_img = Image.open(png_path).convert("RGB")
+    if DOCS_IMG_DIR.exists():
+        pil_img.save(DOCS_IMG_DIR / f"{name}.png", "PNG", optimize=True)
+
     if WEB_SHOTS_DIR.parent.parent.parent.exists():
         WEB_SHOTS_DIR.mkdir(parents=True, exist_ok=True)
-        pil_img = Image.open(png_path).convert("RGB")
         pil_img.save(WEB_SHOTS_DIR / f"{name}.png", "PNG", optimize=True)
         pil_img.save(WEB_SHOTS_DIR / f"{name}.webp", "WEBP", quality=90, method=6)
     print(f"RENDERED: {png_path} ({qimg.width()}x{qimg.height()})")
@@ -1142,10 +1702,27 @@ def main() -> int:
         fpath = fonts_dir / fname
         if fpath.is_file():
             QFontDatabase.addApplicationFont(str(fpath))
-    save_qimage(render_android_mixer(), "android-mixer")
-    save_qimage(render_android_reaeq(), "android-reaeq")
-    save_qimage(render_android_timeline(), "android-timeline")
-    save_qimage(render_android_inputs_qr(), "android-inputs-qr")
+    mixer_img = render_android_mixer()
+    eq_img = render_android_reaeq()
+    timeline_img = render_android_timeline()
+    inputs_img = render_android_inputs_qr()
+
+    save_qimage(mixer_img, "android-mixer")
+    save_qimage(eq_img, "android-reaeq")
+    save_qimage(timeline_img, "android-timeline")
+    save_qimage(inputs_img, "android-inputs-qr")
+
+    banner_img = render_feature_banner(mixer_img, eq_img)
+    if DOCS_IMG_DIR.exists():
+        banner_path = DOCS_IMG_DIR / "banner.png"
+        banner_img.save(str(banner_path), "PNG")
+        Image.open(banner_path).convert("RGB").save(banner_path, "PNG", optimize=True)
+        print(f"RENDERED: {banner_path} ({banner_img.width()}x{banner_img.height()})")
+    rel_dir = REPO_ROOT / "release_assets"
+    if rel_dir.exists():
+        fg_path = rel_dir / "feature_graphic_1024x500.png"
+        banner_img.save(str(fg_path), "PNG")
+        print(f"RENDERED: {fg_path} ({banner_img.width()}x{banner_img.height()})")
     del app
     return 0
 

@@ -62,7 +62,9 @@ import com.reamix.remote.data.model.AudioMath
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.data.model.TrackFxItem
 import com.reamix.remote.data.model.TrackSend
+import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.brushedAluminumSurface
 
 /**
  * Upgraded Track Inspector Bottom Sheet:
@@ -133,11 +135,16 @@ fun ChannelDetailSheet(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header
+            // Brushed Rack Modal Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .brushedAluminumSurface(cornerRadius = 7.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                RackHexScrew(size = 6.dp)
+                Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .size(14.dp)
@@ -148,8 +155,8 @@ fun ChannelDetailSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (track.isMaster) "MASTER BUS INSPECTOR" else "TRACK ${track.index} INSPECTOR",
-                        color = StudioColors.TextSecondary,
-                        fontSize = 10.sp,
+                        color = StudioColors.LedAmber,
+                        fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
                     )

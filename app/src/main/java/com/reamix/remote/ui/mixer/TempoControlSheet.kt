@@ -53,7 +53,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.BridgeState
 import com.reamix.remote.data.network.ReaperApiClient
+import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.brushedAluminumSurface
+import com.reamix.remote.ui.theme.recessedGlassBezel
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -109,16 +112,21 @@ fun TempoControlSheet(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header
+            // Brushed Rack Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .brushedAluminumSurface(cornerRadius = 7.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                RackHexScrew(size = 6.dp)
+                Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "TEMPO & CLICK CONTROL",
-                        color = StudioColors.TextSecondary,
-                        fontSize = 10.sp,
+                        color = StudioColors.LedAmber,
+                        fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
                     )
@@ -175,13 +183,11 @@ fun TempoControlSheet(
                 }
             }
 
-            // Large Digital BPM LCD Readout
+            // Large Recessed Smoked-Glass Digital BPM LED Readout
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(StudioColors.RecessedSlot)
-                    .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
+                    .recessedGlassBezel(cornerRadius = 8.dp, borderColor = StudioColors.LedAmber.copy(alpha = 0.55f))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -197,7 +203,7 @@ fun TempoControlSheet(
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
                             text = displayBpm?.let { String.format(Locale.US, "%.2f", it) } ?: "---.--",
-                            color = StudioColors.SelectedAccent,
+                            color = StudioColors.LedAmber,
                             fontSize = 34.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold

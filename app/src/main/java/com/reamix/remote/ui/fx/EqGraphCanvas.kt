@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.EqMath
 import com.reamix.remote.data.model.MappedEqBand
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.recessedGlassBezel
 import kotlin.math.abs
 
 /**
@@ -80,7 +81,7 @@ fun EqGraphCanvas(
     val axisPaint = remember {
         Paint().apply {
             isAntiAlias = true
-            color = android.graphics.Color.argb(180, 145, 160, 178)
+            color = android.graphics.Color.argb(195, 198, 194, 182)
             typeface = Typeface.MONOSPACE
         }
     }
@@ -94,9 +95,8 @@ fun EqGraphCanvas(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(StudioColors.RecessedSlot)
-            .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
+            .recessedGlassBezel(cornerRadius = 8.dp, borderColor = StudioColors.SurfaceHighlight)
+            .background(Color(0xFF07090B))
     ) {
         Canvas(
             modifier = Modifier
@@ -250,10 +250,10 @@ fun EqGraphCanvas(
                 val y = topPad + EqMath.gainDbToNormalizedY(db, maxGainDb) * graphH
                 val isZero = db == 0.0
                 drawLine(
-                    color = if (isZero) StudioColors.TextSecondary.copy(alpha = 0.6f) else StudioColors.Border.copy(alpha = 0.42f),
+                    color = if (isZero) StudioColors.PhosphorAmber.copy(alpha = 0.58f) else StudioColors.Border.copy(alpha = 0.36f),
                     start = Offset(leftPad, y),
                     end = Offset(leftPad + graphW, y),
-                    strokeWidth = if (isZero) 1.2.dp.toPx() else 0.7.dp.toPx()
+                    strokeWidth = if (isZero) 1.3.dp.toPx() else 0.7.dp.toPx()
                 )
                 if (db.toInt() % labelStep == 0 || isZero) {
                     val label = when {
@@ -347,19 +347,29 @@ fun EqGraphCanvas(
                     path = areaPath,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            StudioColors.SelectedAccent.copy(alpha = 0.24f),
-                            StudioColors.SelectedAccent.copy(alpha = 0.05f),
-                            StudioColors.SelectedAccent.copy(alpha = 0.20f)
+                            StudioColors.PhosphorCurve.copy(alpha = 0.26f),
+                            StudioColors.PhosphorCurve.copy(alpha = 0.05f),
+                            StudioColors.PhosphorAmber.copy(alpha = 0.18f)
                         ),
                         startY = topPad,
                         endY = topPad + graphH
                     )
                 )
+                // Soft CRT phosphor outer bloom trace
                 drawPath(
                     path = curvePath,
-                    color = StudioColors.SelectedAccent,
+                    color = StudioColors.PhosphorCurve.copy(alpha = 0.28f),
                     style = Stroke(
-                        width = 2.4.dp.toPx(),
+                        width = 6.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = curvePath,
+                    color = StudioColors.PhosphorCurve,
+                    style = Stroke(
+                        width = 2.5.dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round
                     )
@@ -427,15 +437,15 @@ fun EqGraphCanvas(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(top = 6.dp, end = 8.dp)
-                .clip(RoundedCornerShape(5.dp))
-                .background(StudioColors.ElevatedSurface.copy(alpha = 0.88f))
-                .border(1.dp, StudioColors.Border, RoundedCornerShape(5.dp))
+                .clip(RoundedCornerShape(4.dp))
+                .background(StudioColors.ElevatedSurface.copy(alpha = 0.92f))
+                .border(1.dp, StudioColors.SurfaceHighlight, RoundedCornerShape(4.dp))
                 .clickable(onClick = onToggleGainScale)
                 .padding(horizontal = 7.dp, vertical = 3.dp)
         ) {
             Text(
                 text = if (maxGainDb <= 13.0) "\u00B112 dB" else "\u00B124 dB",
-                color = StudioColors.SelectedAccent,
+                color = StudioColors.PhosphorAmber,
                 fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold
@@ -449,14 +459,12 @@ fun EqGraphCanvas(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 6.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xE611151D))
-                    .border(1.dp, StudioColors.SelectedAccent, RoundedCornerShape(6.dp))
+                    .recessedGlassBezel(cornerRadius = 5.dp, borderColor = StudioColors.PhosphorAmber)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = activeReadout,
-                    color = StudioColors.TextPrimary,
+                    color = StudioColors.PhosphorAmber,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold

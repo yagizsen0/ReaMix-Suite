@@ -73,7 +73,9 @@ import com.reamix.remote.data.model.BridgeState
 import com.reamix.remote.data.model.InputsSnapshot
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.data.model.TrackInput
+import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.brushedAluminumSurface
 
 private enum class InputPickerTab(val label: String) {
     MONO("Mono"),
@@ -180,11 +182,16 @@ fun TrackInputPickerSheet(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // 1. Header
+                        // 1. Brushed Rack Patchbay Header
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .brushedAluminumSurface(cornerRadius = 7.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            RackHexScrew(size = 6.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
                             Box(
                                 modifier = Modifier
                                     .size(13.dp)
@@ -195,8 +202,8 @@ fun TrackInputPickerSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "TRACK #${track.index} RECORDING INPUT",
-                                    color = StudioColors.TextSecondary,
-                                    fontSize = 10.sp,
+                                    color = StudioColors.LedAmber,
+                                    fontSize = 9.5.sp,
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Bold
                                 )

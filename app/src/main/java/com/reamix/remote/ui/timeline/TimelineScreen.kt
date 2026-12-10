@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -165,11 +166,15 @@ fun TimelineScreen(
             .fillMaxSize()
             .background(StudioColors.Background)
     ) {
-        // 1. Timeline Utility Toolbar
+        // 1. Brushed-Aluminum Tape-Deck Utility Toolbar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(StudioColors.ChannelStrip)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(StudioColors.ChassisFaceplate, StudioColors.ChannelStrip)
+                    )
+                )
                 .border(1.dp, StudioColors.Border)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -836,18 +841,24 @@ private fun TimelineRuler(
             }
         }
 
-        // 5. Playhead indicator triangle on ruler
+        // 5. Glowing Studio Tape-Deck Crimson/Amber Playhead Needle on ruler
         val px = secToX(playheadSec)
         if (px in -10f..(w + 10f)) {
             val phPath = Path().apply {
-                moveTo(px - 6.dp.toPx(), timeBandTop)
-                lineTo(px + 6.dp.toPx(), timeBandTop)
-                lineTo(px, timeBandTop + 9.dp.toPx())
+                moveTo(px - 7.dp.toPx(), timeBandTop)
+                lineTo(px + 7.dp.toPx(), timeBandTop)
+                lineTo(px, timeBandTop + 10.dp.toPx())
                 close()
             }
-            drawPath(phPath, color = Color.White)
+            drawPath(phPath, color = StudioColors.RecArmActive)
             drawLine(
-                color = Color.White,
+                color = StudioColors.RecArmActive.copy(alpha = 0.45f),
+                start = Offset(px, timeBandTop),
+                end = Offset(px, h),
+                strokeWidth = 4.dp.toPx()
+            )
+            drawLine(
+                color = StudioColors.LedAmber,
                 start = Offset(px, timeBandTop),
                 end = Offset(px, h),
                 strokeWidth = 1.8.dp.toPx()
@@ -1085,11 +1096,17 @@ private fun TimelineLanesCanvas(
             }
         }
 
-        // 6. Bright Real-Time Vertical Playhead Line
+        // 6. Glowing Real-Time Tape-Deck Playhead Needle across lanes
         val px = secToX(playheadSec)
         if (px in 0f..w) {
             drawLine(
-                color = Color.White,
+                color = StudioColors.RecArmActive.copy(alpha = 0.35f),
+                start = Offset(px, 0f),
+                end = Offset(px, h),
+                strokeWidth = 5.dp.toPx()
+            )
+            drawLine(
+                color = StudioColors.RecArmActive,
                 start = Offset(px, 0f),
                 end = Offset(px, h),
                 strokeWidth = 2.dp.toPx()
@@ -1108,8 +1125,16 @@ private fun TimelineToolChip(
     activeColor: Color = StudioColors.SelectedAccent,
     onClick: () -> Unit
 ) {
-    val bg = if (isActive) activeColor.copy(alpha = 0.22f) else StudioColors.ElevatedSurface
-    val border = if (isActive) activeColor else StudioColors.Border
+    val bgBrush = if (isActive) {
+        Brush.verticalGradient(
+            colors = listOf(activeColor.copy(alpha = 0.28f), activeColor.copy(alpha = 0.14f))
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(Color(0xFF2D3138), Color(0xFF202329), Color(0xFF17191E))
+        )
+    }
+    val border = if (isActive) activeColor else StudioColors.SurfaceHighlight
     val fg = when {
         !enabled -> StudioColors.TextMuted
         isActive -> activeColor
@@ -1119,7 +1144,7 @@ private fun TimelineToolChip(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(5.dp))
-            .background(bg)
+            .background(bgBrush)
             .border(1.dp, border, RoundedCornerShape(5.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),

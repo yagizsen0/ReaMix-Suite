@@ -47,7 +47,10 @@ import com.reamix.remote.data.model.ConnectionStatus
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.ui.components.TransportBar
 import com.reamix.remote.ui.fx.PluginEditorSheet
+import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.WalnutWoodSideCheek
+import com.reamix.remote.ui.theme.brushedAluminumSurface
 import com.reamix.remote.ui.timeline.TimelineScreen
 import com.reamix.remote.viewmodel.MixerUiState
 import com.reamix.remote.viewmodel.MixerViewModel
@@ -177,8 +180,11 @@ fun MixerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(vertical = 6.dp)
+                            .background(StudioColors.Background)
                     ) {
+                        // Far-left thin Walnut Wood Console Side-Cheek (never steals fader width)
+                        WalnutWoodSideCheek(isLeft = true, width = 7.dp)
+
                         // Horizontally scrollable channel bank
                         if (scrollableTracks.isEmpty() && uiState.searchQuery.isNotBlank()) {
                             Box(
@@ -190,16 +196,18 @@ fun MixerScreen(
                                 Text(
                                     text = "No tracks match \"${uiState.searchQuery}\"",
                                     color = StudioColors.TextSecondary,
-                                    fontSize = 14.sp
+                                    fontSize = 14.sp,
+                                    fontFamily = FontFamily.Monospace
                                 )
                             }
                         } else {
                             LazyRow(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .fillMaxHeight(),
-                                contentPadding = PaddingValues(horizontal = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 5.dp),
+                                contentPadding = PaddingValues(horizontal = 5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 items(
                                     items = scrollableTracks,
@@ -251,17 +259,30 @@ fun MixerScreen(
 
                         // Optional pinned Master Fader (Track 0) docked on the right side
                         if (settings.pinMasterFader && masterTrack != null) {
-                            Box(
+                            // Engraved anodized Master Bus separator rail
+                            Row(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .width(2.dp)
-                                    .background(StudioColors.SoloActive.copy(alpha = 0.35f))
-                            )
+                                    .padding(vertical = 5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .width(1.dp)
+                                        .background(StudioColors.OuterShadow)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .width(2.dp)
+                                        .background(StudioColors.BrassTrim.copy(alpha = 0.65f))
+                                )
+                            }
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .background(StudioColors.Background)
-                                    .padding(start = 5.dp, end = 6.dp)
+                                    .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 5.dp)
                             ) {
                                 ChannelStrip(
                                     track = masterTrack,
@@ -291,6 +312,9 @@ fun MixerScreen(
                                 )
                             }
                         }
+
+                        // Far-right thin Walnut Wood Console Side-Cheek
+                        WalnutWoodSideCheek(isLeft = false, width = 7.dp)
                     }
                 }
             }
@@ -546,12 +570,12 @@ private fun AddNewTrackStripCard(onClick: () -> Unit) {
         modifier = Modifier
             .width(74.dp)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(6.dp))
-            .background(StudioColors.ChannelStrip.copy(alpha = 0.55f))
-            .border(
-                width = 1.dp,
-                color = StudioColors.SelectedAccent.copy(alpha = 0.35f),
-                shape = RoundedCornerShape(6.dp)
+            .brushedAluminumSurface(
+                cornerRadius = 6.dp,
+                topColor = Color(0xFF23272D),
+                midColor = Color(0xFF1B1E23),
+                bottomColor = StudioColors.ChannelStrip,
+                accentBorder = StudioColors.SelectedAccent.copy(alpha = 0.42f)
             )
             .clickable(onClick = onClick)
             .padding(8.dp),
@@ -561,9 +585,9 @@ private fun AddNewTrackStripCard(onClick: () -> Unit) {
         Box(
             modifier = Modifier
                 .size(34.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(StudioColors.SelectedAccent.copy(alpha = 0.16f))
-                .border(1.dp, StudioColors.SelectedAccent.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
+                .clip(RoundedCornerShape(6.dp))
+                .background(StudioColors.RecessedSlot)
+                .border(1.dp, StudioColors.SelectedAccent.copy(alpha = 0.65f), RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -575,13 +599,13 @@ private fun AddNewTrackStripCard(onClick: () -> Unit) {
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "New\nTrack",
+            text = "NEW\nTRACK",
             color = StudioColors.SelectedAccent,
-            fontSize = 11.sp,
+            fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
-            lineHeight = 14.sp
+            lineHeight = 13.sp
         )
     }
 }
@@ -599,52 +623,58 @@ private fun EmptyConsoleState(
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(StudioColors.ChannelStrip)
-                .border(1.dp, StudioColors.Border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 28.dp, vertical = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .brushedAluminumSurface(cornerRadius = 10.dp)
         ) {
-            Icon(
-                imageVector = if (connectionStatus == ConnectionStatus.CONNECTED) Icons.Default.Tune else Icons.Default.SettingsEthernet,
-                contentDescription = null,
-                tint = StudioColors.SelectedAccent,
-                modifier = Modifier.size(40.dp)
-            )
-            Text(
-                text = when (connectionStatus) {
-                    ConnectionStatus.CONNECTED -> "No Tracks in REAPER Project"
-                    ConnectionStatus.RECONNECTING -> "Connecting to REAPER..."
-                    ConnectionStatus.DISCONNECTED -> "Not Connected to REAPER"
-                },
-                color = StudioColors.TextPrimary,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = statusMessage ?: "Target endpoint: $endpoint\nEnable REAPER's Web Control Interface on your studio computer and ensure both devices share the same Wi-Fi LAN.",
-                color = StudioColors.TextSecondary,
-                fontSize = 12.5.sp,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Button(
-                onClick = onConfigureConnection,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = StudioColors.SelectedAccent,
-                    contentColor = Color(0xFF001F24)
-                ),
-                shape = RoundedCornerShape(8.dp)
+            RackHexScrew(size = 7.dp, modifier = Modifier.align(Alignment.TopStart).padding(8.dp))
+            RackHexScrew(size = 7.dp, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp))
+            RackHexScrew(size = 7.dp, modifier = Modifier.align(Alignment.BottomStart).padding(8.dp))
+            RackHexScrew(size = 7.dp, modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp))
+
+            Column(
+                modifier = Modifier.padding(horizontal = 28.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Connection & Setup Guide",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                Icon(
+                    imageVector = if (connectionStatus == ConnectionStatus.CONNECTED) Icons.Default.Tune else Icons.Default.SettingsEthernet,
+                    contentDescription = null,
+                    tint = StudioColors.LedAmber,
+                    modifier = Modifier.size(40.dp)
                 )
+                Text(
+                    text = when (connectionStatus) {
+                        ConnectionStatus.CONNECTED -> "No Tracks in REAPER Project"
+                        ConnectionStatus.RECONNECTING -> "Connecting to REAPER..."
+                        ConnectionStatus.DISCONNECTED -> "Not Connected to REAPER"
+                    },
+                    color = StudioColors.TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = statusMessage ?: "Target endpoint: $endpoint\nEnable REAPER's Web Control Interface on your studio computer and ensure both devices share the same Wi-Fi LAN.",
+                    color = StudioColors.TextSecondary,
+                    fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onConfigureConnection,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioColors.LedAmber,
+                        contentColor = Color(0xFF1A1100)
+                    ),
+                    shape = RoundedCornerShape(7.dp)
+                ) {
+                    Text(
+                        text = "Connection & Setup Guide",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
             }
         }
     }

@@ -68,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -93,7 +94,11 @@ import com.reamix.remote.data.model.FxParameter
 import com.reamix.remote.data.model.FxPluginInfo
 import com.reamix.remote.data.model.MappedEqBand
 import com.reamix.remote.data.model.ReaperTrack
+import com.reamix.remote.ui.theme.HardwareLedDot
+import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.brushedAluminumSurface
+import com.reamix.remote.ui.theme.recessedGlassBezel
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -211,16 +216,16 @@ fun PluginEditorSheet(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                // 1. Common Plugin Editor Header
+                // 1. 19-Inch Outboard Rack Plugin Header Faceplate
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(StudioColors.ChannelStrip)
-                        .border(1.dp, StudioColors.Border, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .brushedAluminumSurface(cornerRadius = 7.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    RackHexScrew(size = 7.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
                     Box(
                         modifier = Modifier
                             .size(11.dp)
@@ -306,6 +311,7 @@ fun PluginEditorSheet(
                             tint = StudioColors.TextPrimary
                         )
                     }
+                    RackHexScrew(size = 7.dp)
                 }
 
                 // 2. Preset Navigation Bar + View Switcher + Optional Compact Wet Slider
@@ -757,13 +763,11 @@ private fun ParametricEqEditorContent(
             }
         }
 
-        // Selected Band Control Strip (On/Off + Delete + Reset + Filter Types + Precision Sliders)
+        // Selected Band Control Strip (19-inch Rack Panel: On/Off + Delete + Reset + Filter Types + Precision Sliders)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(9.dp))
-                .background(StudioColors.ElevatedSurface)
-                .border(1.dp, StudioColors.Border, RoundedCornerShape(9.dp))
+                .brushedAluminumSurface(cornerRadius = 8.dp)
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1296,16 +1300,13 @@ private fun ParameterKnobTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(StudioColors.ElevatedSurface)
-            .border(
-                1.dp,
-                if (isPinned) StudioColors.SoloActive.copy(alpha = 0.55f) else StudioColors.Border,
-                RoundedCornerShape(8.dp)
+            .brushedAluminumSurface(
+                cornerRadius = 7.dp,
+                accentBorder = if (isPinned) StudioColors.SoloActive.copy(alpha = 0.65f) else null
             )
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1314,8 +1315,9 @@ private fun ParameterKnobTile(
             Text(
                 text = param.name,
                 color = StudioColors.TextPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -1332,24 +1334,32 @@ private fun ParameterKnobTile(
 
         StudioRotaryKnob(
             normalizedValue = param.normalizedValue,
-            accentColor = if (isPinned) StudioColors.SoloActive else StudioColors.SelectedAccent,
+            accentColor = if (isPinned) StudioColors.SoloActive else StudioColors.LedAmber,
             hapticEnabled = hapticEnabled,
             onDragStart = onDragStart,
             onChange = onChange,
             onDragEnd = onDragEnd,
             onDoubleTapReset = { onDragEnd(0.5f) },
-            modifier = Modifier.size(54.dp)
+            modifier = Modifier.size(56.dp)
         )
 
-        Text(
-            text = param.formattedValue.ifBlank { "${(param.normalizedValue * 100f).toInt()}%" },
-            color = StudioColors.SelectedAccent,
-            fontSize = 10.5.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .recessedGlassBezel(cornerRadius = 4.dp)
+                .padding(horizontal = 5.dp, vertical = 2.5.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = param.formattedValue.ifBlank { "${(param.normalizedValue * 100f).toInt()}%" },
+                color = if (isPinned) StudioColors.SoloActive else StudioColors.LedAmber,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -1430,14 +1440,16 @@ private fun StudioRotaryKnob(
         }
     ) {
         val diameter = minOf(size.width, size.height)
-        val strokeW = 4.dp.toPx()
+        val strokeW = 3.2.dp.toPx()
         val arcPad = strokeW / 2f + 2.dp.toPx()
         val arcSize = Size(diameter - arcPad * 2f, diameter - arcPad * 2f)
         val topLeft = Offset((size.width - arcSize.width) / 2f, (size.height - arcSize.height) / 2f)
 
         val startAngle = 135f
         val sweepTotal = 270f
+        val center = Offset(size.width / 2f, size.height / 2f)
 
+        // Recessed scale track
         drawArc(
             color = StudioColors.RecessedSlot,
             startAngle = startAngle,
@@ -1461,27 +1473,50 @@ private fun StudioRotaryKnob(
             )
         }
 
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val capRadius = (arcSize.width / 2f) - 5.dp.toPx()
-        drawCircle(color = StudioColors.ChannelStrip, radius = capRadius, center = center)
+        // Physical cast shadow + knurled outer skirt + brushed metallic cap
+        val skirtRadius = (arcSize.width / 2f) - 4.dp.toPx()
+        val capRadius = skirtRadius * 0.72f
         drawCircle(
-            color = StudioColors.Border,
+            color = Color.Black.copy(alpha = 0.55f),
+            radius = skirtRadius,
+            center = Offset(center.x, center.y + 2.dp.toPx())
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(StudioColors.KnobSkirtLight, StudioColors.KnobSkirtDark, Color(0xFF0A0B0D)),
+                center = Offset(center.x - skirtRadius * 0.25f, center.y - skirtRadius * 0.25f),
+                radius = skirtRadius * 1.3f
+            ),
+            radius = skirtRadius,
+            center = center
+        )
+        drawCircle(
+            brush = Brush.verticalGradient(
+                colors = listOf(StudioColors.KnobCapTop, StudioColors.KnobCapBottom),
+                startY = center.y - capRadius,
+                endY = center.y + capRadius
+            ),
+            radius = capRadius,
+            center = center
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.22f),
             radius = capRadius,
             center = center,
-            style = Stroke(width = 1.dp.toPx())
+            style = Stroke(width = 0.8.dp.toPx())
         )
 
         val angleRad = ((startAngle + sweepTotal * clamped) * PI / 180.0)
         val pStart = Offset(
-            center.x + (cos(angleRad) * capRadius * 0.25).toFloat(),
-            center.y + (sin(angleRad) * capRadius * 0.25).toFloat()
+            center.x + (cos(angleRad) * capRadius * 0.22).toFloat(),
+            center.y + (sin(angleRad) * capRadius * 0.22).toFloat()
         )
         val pEnd = Offset(
-            center.x + (cos(angleRad) * capRadius * 0.85).toFloat(),
-            center.y + (sin(angleRad) * capRadius * 0.85).toFloat()
+            center.x + (cos(angleRad) * (skirtRadius - 1.2.dp.toPx())).toFloat(),
+            center.y + (sin(angleRad) * (skirtRadius - 1.2.dp.toPx())).toFloat()
         )
         drawLine(
-            color = accentColor,
+            color = Color(0xFFF5F2EA),
             start = pStart,
             end = pEnd,
             strokeWidth = 2.2.dp.toPx(),

@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
@@ -51,11 +52,21 @@ import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.ui.components.ConsoleFader
 import com.reamix.remote.ui.components.PanControl
 import com.reamix.remote.ui.components.VuMeter
+import com.reamix.remote.ui.theme.BacklitConsoleButton
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.brushedAluminumSurface
+import com.reamix.remote.ui.theme.recessedGlassBezel
+import java.util.Locale
 
 /**
- * Authentic studio console channel strip representing one REAPER track (or Master Track 0).
- * Tap header to open Track Inspector; long-press header for quick context menu.
+ * Analog Studio Console Channel Strip (SSL / Neve / API hardware aesthetic):
+ * - Brushed gunmetal aluminum recessed channel module with engraved bevel seams
+ * - Hardware OLED/Tape Scribble Strip (track color bar + CH XX silkscreen + FX/Send LEDs + nameplate)
+ * - Knurled Analog Rotary Pan Potentiometer
+ * - Illuminated SSL-style beveled M / S / R (or SEL) tactile pushbuttons
+ * - Recessed hardware Input Patchbay Chip (highlights crimson when Record Armed)
+ * - Long-throw 3D Concave Fader (Anodized Crimson Red on Master) + 20-segment LED Ladder VU Meter
+ * - Smoked-glass dB readout window
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -63,7 +74,7 @@ fun ChannelStrip(
     track: ReaperTrack,
     showDbScale: Boolean,
     hapticEnabled: Boolean,
-    stripWidth: Dp = if (track.isMaster) 96.dp else 90.dp,
+    stripWidth: Dp = if (track.isMaster) 98.dp else 92.dp,
     inputChipLabel: String? = null,
     onInputChipClick: () -> Unit = {},
     onHeaderClick: () -> Unit,
@@ -93,15 +104,14 @@ fun ChannelStrip(
 
     val trackColor = when {
         track.colorArgb != null -> Color(track.colorArgb)
-        track.isMaster -> StudioColors.SoloActive
-        else -> Color(0xFF4C5B73)
+        track.isMaster -> StudioColors.MasterCapBody
+        else -> Color(0xFF5A6577)
     }
 
-    val panelBg = if (track.isMaster) Color(0xFF1F242E) else StudioColors.ChannelStrip
-    val borderColor = when {
+    val accentBorder = when {
         isSelected -> StudioColors.SelectedAccent
-        track.isMaster -> StudioColors.SoloActive.copy(alpha = 0.45f)
-        else -> StudioColors.Border
+        track.isMaster -> StudioColors.BrassTrim.copy(alpha = 0.72f)
+        else -> null
     }
 
     fun tapWithHaptic(action: () -> Unit) {
@@ -115,17 +125,17 @@ fun ChannelStrip(
         modifier = modifier
             .width(stripWidth)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(6.dp))
-            .background(panelBg)
-            .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(6.dp)
+            .brushedAluminumSurface(
+                cornerRadius = 6.dp,
+                topColor = if (track.isMaster) Color(0xFF2F333B) else StudioColors.ChassisHighlight,
+                midColor = if (track.isMaster) StudioColors.MasterStrip else StudioColors.ChassisFaceplate,
+                bottomColor = StudioColors.ChannelStrip,
+                accentBorder = accentBorder
             )
             .padding(bottom = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 1. Top Track Color Bar + Track Number + Track Name (tap = Inspector, long-press = Context Menu)
+        // 1. Hardware Console Scribble Strip (tap = Track Inspector, long-press = Quick Context Menu)
         Box(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -140,28 +150,39 @@ fun ChannelStrip(
                         }
                     )
             ) {
+                // Anodized top channel color strip with subtle gloss
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(5.dp)
-                        .background(trackColor)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(trackColor, trackColor.copy(alpha = 0.78f))
+                            )
+                        )
                 )
 
+                // Silkscreen Channel Index (CH 01 / MASTER) + Backlit FX/Send micro LEDs
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            if (isSelected) StudioColors.SelectedAccent.copy(alpha = 0.14f)
-                            else StudioColors.ElevatedSurface.copy(alpha = 0.65f)
+                            if (isSelected) StudioColors.SelectedAccent.copy(alpha = 0.16f)
+                            else Color(0xFF1F2228)
                         )
                         .padding(horizontal = 5.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val chLabel = if (track.isMaster) {
+                        "MASTER"
+                    } else {
+                        String.format(Locale.US, "CH %02d", track.index)
+                    }
                     Text(
-                        text = if (track.isMaster) "MST" else "#${track.index}",
-                        color = if (track.isMaster) StudioColors.SoloActive else StudioColors.TextSecondary,
-                        fontSize = 9.5.sp,
+                        text = chLabel,
+                        color = if (track.isMaster) StudioColors.LedAmber else StudioColors.TextSecondary,
+                        fontSize = 8.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
                     )
@@ -180,18 +201,24 @@ fun ChannelStrip(
                     }
                 }
 
+                // Recessed OLED / Console Tape Scribble Nameplate
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(28.dp)
-                        .background(StudioColors.RecessedSlot.copy(alpha = 0.65f))
+                        .padding(horizontal = 4.dp)
+                        .height(27.dp)
+                        .recessedGlassBezel(
+                            cornerRadius = 4.dp,
+                            borderColor = if (isSelected) StudioColors.SelectedAccent.copy(alpha = 0.75f)
+                            else StudioColors.Border.copy(alpha = 0.85f)
+                        )
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = track.name,
                         color = if (isSelected) StudioColors.SelectedAccent else StudioColors.TextPrimary,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -287,9 +314,18 @@ fun ChannelStrip(
             }
         }
 
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(3.dp))
 
-        // 2. Pan Control (with live label & double-tap center reset)
+        // Engraved silkscreen seam + Analog Rotary Pan Knob
+        StripEngravedRule()
+        Text(
+            text = "PAN",
+            color = StudioColors.TextMuted,
+            fontSize = 7.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp
+        )
         PanControl(
             pan = track.pan,
             hapticEnabled = hapticEnabled,
@@ -297,26 +333,27 @@ fun ChannelStrip(
             onPanChange = onPanChange,
             onDragEnd = onPanDragEnd,
             onResetCenter = onPanResetCenter,
-            modifier = Modifier.padding(horizontal = 5.dp)
+            barHeightDp = 38,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
 
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
-        // 3. Illuminated M / S / R Hardware Tactile Buttons
+        // 3. Illuminated Beveled SSL-Style Console Pushbuttons (M / S / R or SEL)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            StripToggleButton(
+            BacklitConsoleButton(
                 label = "M",
                 isActive = track.flags.isMuted,
                 activeColor = StudioColors.MuteActive,
                 onClick = { tapWithHaptic(onMuteToggle) },
                 modifier = Modifier.weight(1f)
             )
-            StripToggleButton(
+            BacklitConsoleButton(
                 label = "S",
                 isActive = track.flags.isAnySoloed,
                 activeColor = StudioColors.SoloActive,
@@ -324,7 +361,7 @@ fun ChannelStrip(
                 modifier = Modifier.weight(1f)
             )
             if (track.isMaster) {
-                StripToggleButton(
+                BacklitConsoleButton(
                     label = "SEL",
                     isActive = track.flags.isSelected,
                     activeColor = StudioColors.SelectedAccent,
@@ -332,7 +369,7 @@ fun ChannelStrip(
                     modifier = Modifier.weight(1f)
                 )
             } else {
-                StripToggleButton(
+                BacklitConsoleButton(
                     label = "R",
                     isActive = track.flags.isRecArmed,
                     activeColor = StudioColors.RecArmActive,
@@ -342,20 +379,16 @@ fun ChannelStrip(
             }
         }
 
-        // Compact tappable Recording Input Chip on non-Master tracks (highlighted when Record Armed)
+        // Recessed Hardware Input Patch Chip on non-Master tracks (glows crimson when Record Armed)
         if (!track.isMaster) {
             Spacer(modifier = Modifier.height(4.dp))
             val isArmed = track.flags.isRecArmed
-            val chipLabel = inputChipLabel ?: "Input"
+            val chipLabel = inputChipLabel ?: "INPUT"
             val chipBorder = when {
-                isArmed -> StudioColors.RecArmActive.copy(alpha = 0.85f)
+                isArmed -> StudioColors.RecArmActive.copy(alpha = 0.88f)
                 inputChipLabel == "No Input" -> StudioColors.Border
-                inputChipLabel != null -> StudioColors.SelectedAccent.copy(alpha = 0.45f)
+                inputChipLabel != null -> StudioColors.SelectedAccent.copy(alpha = 0.55f)
                 else -> StudioColors.Border
-            }
-            val chipBg = when {
-                isArmed -> StudioColors.RecArmActive.copy(alpha = 0.16f)
-                else -> StudioColors.RecessedSlot
             }
             val chipTextColor = when {
                 isArmed -> Color(0xFFFFCDD2)
@@ -368,9 +401,11 @@ fun ChannelStrip(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(chipBg)
-                    .border(1.dp, chipBorder, RoundedCornerShape(4.dp))
+                    .recessedGlassBezel(cornerRadius = 4.dp, borderColor = chipBorder)
+                    .then(
+                        if (isArmed) Modifier.background(StudioColors.RecArmActive.copy(alpha = 0.18f))
+                        else Modifier
+                    )
                     .clickable { tapWithHaptic(onInputChipClick) }
                     .padding(horizontal = 4.dp, vertical = 2.5.dp),
                 contentAlignment = Alignment.Center
@@ -378,7 +413,7 @@ fun ChannelStrip(
                 Text(
                     text = chipLabel,
                     color = chipTextColor,
-                    fontSize = 8.5.sp,
+                    fontSize = 8.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -387,9 +422,11 @@ fun ChannelStrip(
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
+        StripEngravedRule()
+        Spacer(modifier = Modifier.height(3.dp))
 
-        // 4. Long-throw Multi-Touch Fader + Vertical VU Meter side by side
+        // 4. Long-throw 3D Concave Console Fader + 20-Segment LED Ladder VU Meter
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -402,7 +439,7 @@ fun ChannelStrip(
                 showDbScale = showDbScale,
                 hapticEnabled = hapticEnabled,
                 isMaster = track.isMaster,
-                accentColor = if (track.isMaster) StudioColors.SoloActive else StudioColors.SelectedAccent,
+                accentColor = if (track.isMaster) StudioColors.MasterCapTop else StudioColors.SelectedAccent,
                 onDragStart = onVolumeDragStart,
                 onVolumeChange = onVolumeChange,
                 onDragEnd = onVolumeDragEnd,
@@ -417,25 +454,23 @@ fun ChannelStrip(
             VuMeter(
                 meterPeakDb = track.meterPeakDb,
                 modifier = Modifier
-                    .width(12.dp)
+                    .width(13.dp)
                     .fillMaxHeight()
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = 3.dp)
             )
         }
 
-        Spacer(modifier = Modifier.height(5.dp))
+        Spacer(modifier = Modifier.height(4.dp))
 
-        // 5. Live Numeric dB Readout (tap to toggle track selection)
+        // 5. Recessed Smoked-Glass Numeric dB Readout (tap to toggle track selection)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 5.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(StudioColors.RecessedSlot)
-                .border(
-                    width = 1.dp,
-                    color = if (isSelected) StudioColors.SelectedAccent.copy(alpha = 0.65f) else StudioColors.Border,
-                    shape = RoundedCornerShape(4.dp)
+                .recessedGlassBezel(
+                    cornerRadius = 4.dp,
+                    borderColor = if (isSelected) StudioColors.SelectedAccent.copy(alpha = 0.78f)
+                    else StudioColors.Border
                 )
                 .clickable { tapWithHaptic(onSelectToggle) }
                 .padding(vertical = 3.dp),
@@ -443,14 +478,14 @@ fun ChannelStrip(
         ) {
             val dbText = AudioMath.formatDb(track.volume, includeUnit = true)
             val textColor = when {
-                track.volume > 1.005f -> StudioColors.SoloActive
+                track.volume > 1.005f -> StudioColors.LedAmber
                 track.volume <= 0.0001f -> StudioColors.TextMuted
                 else -> StudioColors.TextPrimary
             }
             Text(
                 text = dbText,
                 color = textColor,
-                fontSize = 10.sp,
+                fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
@@ -460,33 +495,23 @@ fun ChannelStrip(
 }
 
 @Composable
-private fun StripToggleButton(
-    label: String,
-    isActive: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bgColor = if (isActive) activeColor else StudioColors.ElevatedSurface
-    val borderColor = if (isActive) activeColor else StudioColors.Border
-    val textColor = if (isActive) Color(0xFF0E1117) else StudioColors.TextSecondary
-
-    Box(
-        modifier = modifier
-            .height(26.dp)
-            .clip(RoundedCornerShape(4.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(4.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+private fun StripEngravedRule() {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 5.dp)
     ) {
-        Text(
-            text = label,
-            color = textColor,
-            fontSize = if (label.length > 1) 8.5.sp else 11.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.ExtraBold,
-            maxLines = 1
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.8.dp)
+                .background(StudioColors.OuterShadow.copy(alpha = 0.85f))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.7.dp)
+                .background(StudioColors.SurfaceHighlight.copy(alpha = 0.45f))
         )
     }
 }
@@ -500,16 +525,17 @@ private fun MiniFlagBadge(
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(3.dp))
-            .background(color.copy(alpha = 0.18f))
+            .background(color.copy(alpha = 0.22f))
+            .border(0.7.dp, color.copy(alpha = 0.7f), RoundedCornerShape(3.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 3.dp, vertical = 1.dp)
     ) {
         Text(
             text = text,
             color = color,
-            fontSize = 8.sp,
+            fontSize = 7.5.sp,
             fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.ExtraBold,
             lineHeight = 9.sp
         )
     }

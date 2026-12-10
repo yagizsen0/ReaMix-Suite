@@ -29,8 +29,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#111318")),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#111318"))
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#14161A")),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#14161A"))
         )
 
         setContent {

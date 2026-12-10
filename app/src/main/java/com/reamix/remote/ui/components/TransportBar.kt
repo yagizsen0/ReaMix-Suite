@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -40,12 +39,16 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -62,9 +65,19 @@ import com.reamix.remote.data.model.ConnectionStatus
 import com.reamix.remote.data.model.PlayState
 import com.reamix.remote.data.model.TimeDisplayMode
 import com.reamix.remote.data.model.TransportState
+import com.reamix.remote.ui.theme.HardwareLedDot
+import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
+import com.reamix.remote.ui.theme.recessedGlassBezel
 import com.reamix.remote.viewmodel.WorkspaceMode
 
+/**
+ * Brushed-Aluminum Console Meter Bridge & Tape-Machine Transport Bar:
+ * - Brushed gunmetal faceplate with corner hex screws & metallic bottom recess bevel
+ * - Smoked-glass recessed LED Timecode readout (warm amber / emerald / tally red) + BPM window
+ * - Chunky hardware tape-machine transport buttons with individual LED status dots
+ * - Rack-mount Mixer | Timeline switch, + Track, Markers, Undo/Redo, Search, Pin Master & Connection pill
+ */
 @Composable
 fun TransportBar(
     workspaceMode: WorkspaceMode,
@@ -113,16 +126,31 @@ fun TransportBar(
         action()
     }
 
-    Surface(
-        color = StudioColors.ChannelStrip,
-        tonalElevation = 0.dp,
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .border(width = 1.dp, color = StudioColors.Border)
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to StudioColors.ChassisHighlight,
+                        0.22f to StudioColors.ChassisFaceplate,
+                        0.88f to Color(0xFF1A1D22),
+                        1.00f to StudioColors.OuterShadow
+                    )
+                )
+            )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            // Top metallic highlight lip
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(StudioColors.SurfaceHighlight.copy(alpha = 0.85f))
+            )
+
             if (isCompactWidth) {
-                // Portrait / narrow screen: clean two-row studio transport bar
+                // Portrait / narrow screen: two-row meter bridge
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -158,7 +186,7 @@ fun TransportBar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(StudioColors.Background.copy(alpha = 0.45f))
+                        .background(StudioColors.Background.copy(alpha = 0.55f))
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 6.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -179,12 +207,7 @@ fun TransportBar(
                         onOpenTempoSheet = { hapticClick(onOpenTempoSheet) }
                     )
 
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(22.dp)
-                            .background(StudioColors.Border)
-                    )
+                    MeterBridgeDivider()
 
                     UtilityButtonsRow(
                         markerRegionCount = markerRegionCount,
@@ -200,15 +223,17 @@ fun TransportBar(
                     )
                 }
             } else {
-                // Landscape / tablet: single-row pro studio console header bar
+                // Landscape / tablet: single-row brushed-aluminum Meter Bridge with corner hex screws
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
+                    RackHexScrew(size = 7.dp)
+
                     ConnectionStatusBadge(
                         status = connectionStatus,
                         label = endpointLabel,
@@ -222,6 +247,8 @@ fun TransportBar(
                         compact = false,
                         onSelectMode = { mode -> hapticClick { onWorkspaceModeChange(mode) } }
                     )
+
+                    MeterBridgeDivider()
 
                     TimecodeAndMarkerCluster(
                         transport = transport,
@@ -247,6 +274,8 @@ fun TransportBar(
                         onOpenTempoSheet = { hapticClick(onOpenTempoSheet) }
                     )
 
+                    MeterBridgeDivider()
+
                     UtilityButtonsRow(
                         markerRegionCount = markerRegionCount,
                         isMasterPinned = isMasterPinned,
@@ -259,22 +288,25 @@ fun TransportBar(
                         onToggleSearch = { hapticClick(onToggleSearch) },
                         onTogglePinMaster = { hapticClick(onTogglePinMaster) }
                     )
+
+                    RackHexScrew(size = 7.dp)
                 }
             }
 
-            // Expandable inline Track Filter / Search bar
+            // Expandable inline Track Filter / Search bar (recessed hardware bay)
             AnimatedVisibility(visible = isSearchVisible) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(StudioColors.RecessedSlot)
+                        .border(1.dp, StudioColors.Border)
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = "Filter tracks",
-                        tint = StudioColors.SelectedAccent,
+                        tint = StudioColors.LedAmber,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -283,7 +315,8 @@ fun TransportBar(
                             Text(
                                 text = "Filter tracks by name or number...",
                                 color = StudioColors.TextMuted,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace
                             )
                         }
                         BasicTextField(
@@ -292,9 +325,10 @@ fun TransportBar(
                             singleLine = true,
                             textStyle = TextStyle(
                                 color = StudioColors.TextPrimary,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace
                             ),
-                            cursorBrush = SolidColor(StudioColors.SelectedAccent),
+                            cursorBrush = SolidColor(StudioColors.LedAmber),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -310,7 +344,33 @@ fun TransportBar(
                     }
                 }
             }
+
+            // Bottom engraved aluminum shadow lip
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.5.dp)
+                    .background(StudioColors.OuterShadow)
+            )
         }
+    }
+}
+
+@Composable
+private fun MeterBridgeDivider() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(24.dp)
+                .background(StudioColors.OuterShadow)
+        )
+        Box(
+            modifier = Modifier
+                .width(1.dp)
+                .height(24.dp)
+                .background(StudioColors.SurfaceHighlight.copy(alpha = 0.65f))
+        )
     }
 }
 
@@ -322,21 +382,19 @@ private fun WorkspaceModeSwitcher(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(StudioColors.RecessedSlot)
-            .border(1.dp, StudioColors.Border, RoundedCornerShape(7.dp))
+            .recessedGlassBezel(cornerRadius = 6.dp, borderColor = StudioColors.Border)
             .padding(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         WorkspaceModeTab(
-            label = "Mixer",
+            label = "MIXER",
             icon = Icons.Default.Tune,
             selected = currentMode == WorkspaceMode.MIXER,
             compact = compact,
             onClick = { onSelectMode(WorkspaceMode.MIXER) }
         )
         WorkspaceModeTab(
-            label = "Timeline",
+            label = "TIMELINE",
             icon = Icons.Default.ViewTimeline,
             selected = currentMode == WorkspaceMode.TIMELINE,
             compact = compact,
@@ -353,14 +411,23 @@ private fun WorkspaceModeTab(
     compact: Boolean,
     onClick: () -> Unit
 ) {
+    val activeColor = StudioColors.LedAmber
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(if (selected) StudioColors.SelectedAccent.copy(alpha = 0.22f) else Color.Transparent)
+            .clip(RoundedCornerShape(4.dp))
+            .background(
+                if (selected) {
+                    Brush.verticalGradient(
+                        colors = listOf(activeColor.copy(alpha = 0.28f), activeColor.copy(alpha = 0.14f))
+                    )
+                } else {
+                    Brush.verticalGradient(colors = listOf(Color.Transparent, Color.Transparent))
+                }
+            )
             .border(
                 width = if (selected) 1.dp else 0.dp,
-                color = if (selected) StudioColors.SelectedAccent else Color.Transparent,
-                shape = RoundedCornerShape(5.dp)
+                color = if (selected) activeColor.copy(alpha = 0.85f) else Color.Transparent,
+                shape = RoundedCornerShape(4.dp)
             )
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 6.dp else 9.dp, vertical = 5.dp),
@@ -370,14 +437,14 @@ private fun WorkspaceModeTab(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (selected) StudioColors.SelectedAccent else StudioColors.TextSecondary,
-            modifier = Modifier.size(14.dp)
+            tint = if (selected) activeColor else StudioColors.TextSecondary,
+            modifier = Modifier.size(13.dp)
         )
         if (!compact || selected) {
             Text(
                 text = label,
-                color = if (selected) StudioColors.SelectedAccent else StudioColors.TextSecondary,
-                fontSize = 10.5.sp,
+                color = if (selected) activeColor else StudioColors.TextSecondary,
+                fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
@@ -406,35 +473,32 @@ private fun ConnectionStatusBadge(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(StudioColors.ElevatedSurface)
-            .border(1.dp, dotColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            .recessedGlassBezel(cornerRadius = 6.dp, borderColor = dotColor.copy(alpha = 0.55f))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(dotColor)
+        HardwareLedDot(
+            color = dotColor,
+            isLit = status != ConnectionStatus.DISCONNECTED,
+            size = 8.dp
         )
         Spacer(modifier = Modifier.width(6.dp))
         Column {
             Text(
                 text = statusText,
                 color = dotColor,
-                fontSize = 8.5.sp,
+                fontSize = 8.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
-                lineHeight = 10.sp
+                lineHeight = 9.sp
             )
             Text(
                 text = label,
-                color = if (isUsbMode && status == ConnectionStatus.CONNECTED) StudioColors.SelectedAccent else StudioColors.TextSecondary,
-                fontSize = 10.sp,
+                color = if (isUsbMode && status == ConnectionStatus.CONNECTED) StudioColors.SelectedAccent else StudioColors.TextPrimary,
+                fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
-                fontWeight = if (isUsbMode) FontWeight.Bold else FontWeight.Normal,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 lineHeight = 11.sp
@@ -452,11 +516,12 @@ private fun TimecodeAndMarkerCluster(
     onPrevMarker: () -> Unit,
     onNextMarker: () -> Unit
 ) {
-    val accentColor = when (transport.playState) {
+    // Classic analog meter-bridge LED colors: Warm Amber idle/pause, Emerald playing, Tally Red recording
+    val ledColor = when (transport.playState) {
         PlayState.RECORDING, PlayState.RECORD_PAUSED -> StudioColors.RecArmActive
         PlayState.PLAYING -> StudioColors.PlayActive
-        PlayState.PAUSED -> StudioColors.SoloActive
-        else -> StudioColors.SelectedAccent
+        PlayState.PAUSED -> StudioColors.LedAmber
+        else -> StudioColors.LedAmber
     }
     val navBtnSize = if (compact) 26.dp else 30.dp
 
@@ -464,59 +529,59 @@ private fun TimecodeAndMarkerCluster(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        // Quick Prev Marker button
         ConsoleTransportKey(
             icon = Icons.Default.ChevronLeft,
             contentDescription = "Previous Marker",
             isActive = false,
-            activeColor = StudioColors.SelectedAccent,
+            activeColor = StudioColors.LedAmber,
             sizeDp = navBtnSize,
+            showLedDot = false,
             onClick = onPrevMarker
         )
 
-        // Primary MM:SS.mmm / HH:MM:SS.mmm LCD + Secondary Bars.Beats subtitle
+        // Recessed Smoked-Glass Digital Timecode LED Bezel
         Column(
             modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(StudioColors.RecessedSlot)
-                .border(1.dp, StudioColors.Border, RoundedCornerShape(6.dp))
+                .recessedGlassBezel(cornerRadius = 6.dp, borderColor = StudioColors.Border)
                 .clickable(onClick = onCycleTimeDisplay)
-                .padding(horizontal = 9.dp, vertical = 3.dp),
+                .padding(horizontal = 10.dp, vertical = 3.dp),
             horizontalAlignment = Alignment.End
         ) {
             when (mode) {
                 TimeDisplayMode.BOTH -> {
                     Text(
                         text = transport.formattedTime,
-                        color = accentColor,
-                        fontSize = if (compact) 13.sp else 14.sp,
+                        color = ledColor,
+                        fontSize = if (compact) 13.sp else 14.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
-                        lineHeight = 15.sp
+                        letterSpacing = 0.8.sp,
+                        lineHeight = 16.sp
                     )
                     Text(
                         text = "BAR ${transport.formattedBarsBeats}",
                         color = StudioColors.TextSecondary,
                         fontSize = 8.5.sp,
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         lineHeight = 10.sp
                     )
                 }
                 TimeDisplayMode.TIMECODE -> {
                     Text(
-                        text = "TIME",
+                        text = "TIMECODE",
                         color = StudioColors.TextMuted,
-                        fontSize = 7.5.sp,
+                        fontSize = 7.sp,
                         fontFamily = FontFamily.Monospace,
                         lineHeight = 8.sp
                     )
                     Text(
                         text = transport.formattedTime,
-                        color = accentColor,
+                        color = ledColor,
                         fontSize = if (compact) 13.5.sp else 15.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
                         lineHeight = 16.sp
                     )
                 }
@@ -524,29 +589,30 @@ private fun TimecodeAndMarkerCluster(
                     Text(
                         text = "BARS.BEATS",
                         color = StudioColors.TextMuted,
-                        fontSize = 7.5.sp,
+                        fontSize = 7.sp,
                         fontFamily = FontFamily.Monospace,
                         lineHeight = 8.sp
                     )
                     Text(
                         text = transport.formattedBarsBeats,
-                        color = accentColor,
+                        color = ledColor,
                         fontSize = if (compact) 13.5.sp else 15.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp,
                         lineHeight = 16.sp
                     )
                 }
             }
         }
 
-        // Quick Next Marker button
         ConsoleTransportKey(
             icon = Icons.Default.ChevronRight,
             contentDescription = "Next Marker",
             isActive = false,
-            activeColor = StudioColors.SelectedAccent,
+            activeColor = StudioColors.LedAmber,
             sizeDp = navBtnSize,
+            showLedDot = false,
             onClick = onNextMarker
         )
     }
@@ -568,7 +634,7 @@ private fun TransportButtonsRow(
     onOpenTempoSheet: () -> Unit
 ) {
     val spacing = if (compact) 3.dp else 5.dp
-    val btnSize = if (compact) 30.dp else 34.dp
+    val btnSize = if (compact) 32.dp else 36.dp
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -578,8 +644,9 @@ private fun TransportButtonsRow(
             icon = Icons.Default.SkipPrevious,
             contentDescription = "Go to Start",
             isActive = false,
-            activeColor = StudioColors.SelectedAccent,
+            activeColor = StudioColors.LedAmber,
             sizeDp = btnSize,
+            showLedDot = false,
             onClick = onGoToStart
         )
         ConsoleTransportKey(
@@ -588,6 +655,7 @@ private fun TransportButtonsRow(
             isActive = transport.playState == PlayState.PLAYING,
             activeColor = StudioColors.PlayActive,
             sizeDp = btnSize,
+            showLedDot = true,
             onClick = onPlay
         )
         ConsoleTransportKey(
@@ -596,6 +664,7 @@ private fun TransportButtonsRow(
             isActive = transport.playState.isPaused,
             activeColor = StudioColors.SoloActive,
             sizeDp = btnSize,
+            showLedDot = true,
             onClick = onPause
         )
         ConsoleTransportKey(
@@ -604,6 +673,7 @@ private fun TransportButtonsRow(
             isActive = false,
             activeColor = StudioColors.TextPrimary,
             sizeDp = btnSize,
+            showLedDot = false,
             onClick = onStop
         )
         ConsoleTransportKey(
@@ -612,6 +682,7 @@ private fun TransportButtonsRow(
             isActive = transport.playState.isRecording,
             activeColor = StudioColors.RecArmActive,
             sizeDp = btnSize,
+            showLedDot = true,
             onClick = onRecord
         )
         ConsoleTransportKey(
@@ -620,6 +691,7 @@ private fun TransportButtonsRow(
             isActive = transport.isRepeatEnabled,
             activeColor = StudioColors.SelectedAccent,
             sizeDp = btnSize,
+            showLedDot = true,
             onClick = onToggleRepeat
         )
         ConsoleTransportKey(
@@ -628,27 +700,25 @@ private fun TransportButtonsRow(
             isActive = transport.isMetronomeEnabled,
             activeColor = StudioColors.SoloActive,
             sizeDp = btnSize,
+            showLedDot = true,
             onClick = onToggleMetronome
         )
 
-        // Compact BPM Badge next to Metronome
+        // Recessed Smoked-Glass Digital BPM Window next to Metronome
         Box(
             modifier = Modifier
                 .height(btnSize)
-                .clip(RoundedCornerShape(6.dp))
-                .background(StudioColors.RecessedSlot)
-                .border(
-                    width = 1.dp,
-                    color = if (isBridgeOnline) StudioColors.SelectedAccent.copy(alpha = 0.6f) else StudioColors.Border,
-                    shape = RoundedCornerShape(6.dp)
+                .recessedGlassBezel(
+                    cornerRadius = 5.dp,
+                    borderColor = if (isBridgeOnline) StudioColors.LedAmber.copy(alpha = 0.65f) else StudioColors.Border
                 )
                 .clickable(onClick = onOpenTempoSheet)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 9.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = bpmBadgeText,
-                color = if (isBridgeOnline) StudioColors.SelectedAccent else StudioColors.TextPrimary,
+                color = if (isBridgeOnline) StudioColors.LedAmber else StudioColors.TextPrimary,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
@@ -672,19 +742,23 @@ private fun UtilityButtonsRow(
     onTogglePinMaster: () -> Unit
 ) {
     val spacing = if (compact) 3.dp else 5.dp
-    val btnSize = if (compact) 30.dp else 34.dp
+    val btnSize = if (compact) 32.dp else 36.dp
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing)
     ) {
-        // Markers & Regions drawer button
+        // Markers & Regions rack key
         Box(
             modifier = Modifier
                 .height(btnSize)
-                .clip(RoundedCornerShape(6.dp))
-                .background(StudioColors.ElevatedSurface)
-                .border(1.dp, StudioColors.Border, RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(5.dp))
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0xFF2D3138), Color(0xFF202329), Color(0xFF17191E))
+                    )
+                )
+                .border(1.dp, StudioColors.SurfaceHighlight, RoundedCornerShape(5.dp))
                 .clickable(onClick = onOpenMarkersSheet)
                 .padding(horizontal = 7.dp),
             contentAlignment = Alignment.Center
@@ -697,13 +771,13 @@ private fun UtilityButtonsRow(
                     imageVector = Icons.Default.Bookmarks,
                     contentDescription = "Markers and Regions",
                     tint = StudioColors.SoloActive,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 if (!compact || markerRegionCount > 0) {
                     Text(
                         text = if (markerRegionCount > 0) "$markerRegionCount" else "MRK",
                         color = StudioColors.TextPrimary,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
                     )
@@ -711,13 +785,20 @@ private fun UtilityButtonsRow(
             }
         }
 
-        // + Add Track button
+        // + Add Track rack key
         Box(
             modifier = Modifier
                 .height(btnSize)
-                .clip(RoundedCornerShape(6.dp))
-                .background(StudioColors.SelectedAccent.copy(alpha = 0.16f))
-                .border(1.dp, StudioColors.SelectedAccent.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(5.dp))
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            StudioColors.SelectedAccent.copy(alpha = 0.24f),
+                            StudioColors.SelectedAccent.copy(alpha = 0.12f)
+                        )
+                    )
+                )
+                .border(1.dp, StudioColors.SelectedAccent.copy(alpha = 0.72f), RoundedCornerShape(5.dp))
                 .clickable(onClick = onAddTrackClick)
                 .padding(horizontal = 7.dp),
             contentAlignment = Alignment.Center
@@ -730,13 +811,13 @@ private fun UtilityButtonsRow(
                     imageVector = Icons.Default.Add,
                     contentDescription = "Add Track",
                     tint = StudioColors.SelectedAccent,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 if (!compact) {
                     Text(
                         text = "TRACK",
                         color = StudioColors.SelectedAccent,
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold
                     )
@@ -750,6 +831,7 @@ private fun UtilityButtonsRow(
             isActive = false,
             activeColor = StudioColors.TextPrimary,
             sizeDp = btnSize,
+            showLedDot = false,
             onClick = onUndo
         )
         ConsoleTransportKey(
@@ -758,6 +840,7 @@ private fun UtilityButtonsRow(
             isActive = false,
             activeColor = StudioColors.TextPrimary,
             sizeDp = btnSize,
+            showLedDot = false,
             onClick = onRedo
         )
         ConsoleTransportKey(
@@ -766,6 +849,7 @@ private fun UtilityButtonsRow(
             isActive = isSearchVisible,
             activeColor = StudioColors.SelectedAccent,
             sizeDp = btnSize,
+            showLedDot = true,
             onClick = onToggleSearch
         )
         ConsoleTransportKey(
@@ -774,11 +858,15 @@ private fun UtilityButtonsRow(
             isActive = isMasterPinned,
             activeColor = StudioColors.SoloActive,
             sizeDp = btnSize,
+            showLedDot = true,
             onClick = onTogglePinMaster
         )
     }
 }
 
+/**
+ * Chunky hardware tape-machine keycap with metallic bevel and optional round LED status dot on face.
+ */
 @Composable
 private fun ConsoleTransportKey(
     icon: ImageVector,
@@ -786,26 +874,68 @@ private fun ConsoleTransportKey(
     isActive: Boolean,
     activeColor: Color,
     sizeDp: Dp,
+    showLedDot: Boolean = true,
     onClick: () -> Unit
 ) {
-    val bgColor = if (isActive) activeColor.copy(alpha = 0.24f) else StudioColors.ElevatedSurface
-    val borderColor = if (isActive) activeColor else StudioColors.Border
-    val iconColor = if (isActive) activeColor else StudioColors.TextSecondary
+    val shape = RoundedCornerShape(5.dp)
 
     Box(
         modifier = Modifier
             .size(sizeDp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+            .drawBehind {
+                if (isActive) {
+                    drawRoundRect(
+                        color = activeColor.copy(alpha = 0.25f),
+                        topLeft = Offset(-1.5.dp.toPx(), -1.5.dp.toPx()),
+                        size = Size(size.width + 3.dp.toPx(), size.height + 3.dp.toPx()),
+                        cornerRadius = CornerRadius(6.5.dp.toPx(), 6.5.dp.toPx())
+                    )
+                }
+            }
+            .clip(shape)
+            .background(
+                if (isActive) {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            activeColor.copy(alpha = 0.34f),
+                            activeColor.copy(alpha = 0.18f),
+                            Color(0xFF171A1F)
+                        )
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF30353D),
+                            Color(0xFF22262D),
+                            Color(0xFF171A1F)
+                        )
+                    )
+                }
+            )
+            .border(
+                width = 1.dp,
+                color = if (isActive) activeColor else StudioColors.SurfaceHighlight.copy(alpha = 0.9f),
+                shape = shape
+            )
+            .clickable(onClick = onClick)
     ) {
+        if (showLedDot) {
+            HardwareLedDot(
+                color = activeColor,
+                isLit = isActive,
+                size = 5.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 3.dp, end = 3.dp)
+            )
+        }
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = iconColor,
-            modifier = Modifier.size(sizeDp * 0.56f)
+            tint = if (isActive) activeColor else StudioColors.TextPrimary.copy(alpha = 0.85f),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(18.dp)
         )
     }
 }
