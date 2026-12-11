@@ -1552,7 +1552,7 @@ def render_android_inputs_qr() -> QImage:
     p.drawText(QRectF(rx + 58, by2 + 6, rw - 90, 22), Qt.AlignmentFlag.AlignVCenter, "Connected to 192.168.1.42:8080 (14 ms)")
     p.setPen(TXT_PRI)
     p.setFont(font(10, False, True))
-    p.drawText(QRectF(rx + 58, by2 + 28, rw - 90, 22), Qt.AlignmentFlag.AlignVCenter, "REAPER WebRC Online  •  ReaMix Bridge v2.6 Active")
+    p.drawText(QRectF(rx + 58, by2 + 28, rw - 90, 22), Qt.AlignmentFlag.AlignVCenter, "REAPER WebRC Online  •  ReaMix Bridge v2.7 Active")
 
     # Rack Mode Switches (WI-FI LAN / USB ADB / USB TETHER)
     my = by2 + 72
@@ -1566,7 +1566,7 @@ def render_android_inputs_qr() -> QImage:
 
 
 def render_feature_banner(mixer_img: QImage, eq_img: QImage) -> QImage:
-    """Renders 1024x500 v2.0.0 Analog Console hero banner for docs/images/banner.png & Play Store."""
+    """Renders 1024x500 Analog Console hero banner for docs/images/banner.png."""
     W, H = 1024, 500
     img = QImage(W, H, QImage.Format.Format_ARGB32)
     img.fill(BG)
@@ -1718,11 +1718,6 @@ def main() -> int:
         banner_img.save(str(banner_path), "PNG")
         Image.open(banner_path).convert("RGB").save(banner_path, "PNG", optimize=True)
         print(f"RENDERED: {banner_path} ({banner_img.width()}x{banner_img.height()})")
-    rel_dir = REPO_ROOT / "release_assets"
-    if rel_dir.exists():
-        fg_path = rel_dir / "feature_graphic_1024x500.png"
-        banner_img.save(str(fg_path), "PNG")
-        print(f"RENDERED: {fg_path} ({banner_img.width()}x{banner_img.height()})")
     del app
     return 0
 

@@ -14,10 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -90,14 +88,19 @@ import com.reamix.remote.data.model.BridgeState
 import com.reamix.remote.data.model.EqBandMapper
 import com.reamix.remote.data.model.EqFilterType
 import com.reamix.remote.data.model.EqMath
+import com.reamix.remote.data.model.EqQMode
+import com.reamix.remote.data.model.EqShapeOption
 import com.reamix.remote.data.model.FxParameter
 import com.reamix.remote.data.model.FxPluginInfo
 import com.reamix.remote.data.model.MappedEqBand
 import com.reamix.remote.data.model.ReaperTrack
+import com.reamix.remote.data.model.UniversalEqInfo
 import com.reamix.remote.ui.theme.HardwareLedDot
+import com.reamix.remote.ui.theme.ImmersiveWindowEffect
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.brushedAluminumSurface
+import com.reamix.remote.ui.theme.consoleEdgePadding
 import com.reamix.remote.ui.theme.recessedGlassBezel
 import java.util.Locale
 import kotlin.math.PI
@@ -141,6 +144,14 @@ fun PluginEditorSheet(
     onAddReaEqBand: (bandType: EqFilterType, freqHz: Double) -> Unit,
     onDeleteReaEqBand: (bandIndex: Int) -> Unit,
     onResetReaEqBand: (bandIndex: Int) -> Unit,
+    onUniversalEqBandDragStart: (slot: Int) -> Unit = {},
+    onUniversalEqBandChange: (slot: Int, freqHz: Double?, gainDb: Double?, qOrBw: Double?) -> Unit = { _, _, _, _ -> },
+    onUniversalEqBandDragEnd: (slot: Int, freqHz: Double?, gainDb: Double?, qOrBw: Double?) -> Unit = { _, _, _, _ -> },
+    onToggleUniversalEqBandEnabled: (slot: Int, enabled: Boolean) -> Unit = { _, _ -> },
+    onSetUniversalEqBandShape: (slot: Int, shape: EqShapeOption) -> Unit = { _, _ -> },
+    onAddUniversalEqBand: (freqHz: Double, filterType: EqFilterType) -> Unit = { _, _ -> },
+    onDeleteUniversalEqBand: (slot: Int) -> Unit = {},
+    onResetUniversalEqBand: (slot: Int) -> Unit = {},
     onSetNamedConfigParm: (parmName: String, value: String) -> Unit,
     onLoadMoreParams: () -> Unit,
     onTogglePinParam: (paramIndex: Int) -> Unit
@@ -150,11 +161,12 @@ fun PluginEditorSheet(
     val view = LocalView.current
     val fxKey = "${fxInfo.trackIndex}_${fxInfo.fxIndex}_${fxInfo.name}"
 
-    val eqBands = remember(fxInfo.name, fxInfo.parameters, fxInfo.reaEqBands, fxInfo.reaEqInfo) {
+    val eqBands = remember(fxInfo.name, fxInfo.parameters, fxInfo.reaEqBands, fxInfo.reaEqInfo, fxInfo.eqInfo) {
         EqBandMapper.extractBands(fxInfo)
     }
-    val hasEqView = eqBands.isNotEmpty()
+    val hasEqView = fxInfo.hasUnifiedEq || eqBands.isNotEmpty()
     val hasCalibratedReaEq = fxInfo.isReaEq && fxInfo.reaEqInfo != null
+    val hasUniversalEq = !hasCalibratedReaEq && fxInfo.eqInfo != null
 
     var activeTab by remember(fxInfo.trackIndex, fxInfo.fxIndex, hasEqView) {
         mutableStateOf(if (hasEqView) FxEditorTab.EQ_GRAPH else FxEditorTab.ALL_PARAMS)
@@ -166,9 +178,16 @@ fun PluginEditorSheet(
     var paramSearchQuery by remember(fxInfo.trackIndex, fxInfo.fxIndex) { mutableStateOf("") }
     var showPinnedOnly by remember(fxInfo.trackIndex, fxInfo.fxIndex) { mutableStateOf(false) }
 
-    LaunchedEffect(eqBands.size) {
+    LaunchedEffect(eqBands) {
         if (eqBands.isNotEmpty() && eqBands.none { it.bandIndex == selectedBandIndex }) {
             selectedBandIndex = eqBands.last().bandIndex
+        }
+        // Auto-expand vertical scale once if any active band exceeds ±12 dB (e.g. Pro-Q 4)
+        val peakAbsGain = eqBands.filter { it.supportsGain }.maxOfOrNull { abs(it.gainDb) } ?: 0.0
+        if (peakAbsGain > 18.5 && maxGainScaleDb < EqMath.SCALE_30_DB) {
+            maxGainScaleDb = EqMath.SCALE_30_DB
+        } else if (peakAbsGain > 12.5 && maxGainScaleDb < EqMath.SCALE_18_DB) {
+            maxGainScaleDb = EqMath.SCALE_18_DB
         }
     }
 
@@ -197,17 +216,18 @@ fun PluginEditorSheet(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = true,
             dismissOnClickOutside = false
         )
     ) {
+        ImmersiveWindowEffect()
         Surface(
             color = StudioColors.Background,
             contentColor = StudioColors.TextPrimary,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .consoleEdgePadding(includeIme = true)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 Column(
@@ -444,8 +464,8 @@ fun PluginEditorSheet(
                     }
                 }
 
-                // Outdated ReaMix_Bridge.lua version warning bar (< 2.3 or missing "v")
-                if (fxInfo.isReaEq && bridgeState.isOutdated) {
+                // Outdated ReaMix_Bridge.lua version warning bar (< 2.7 or missing "v")
+                if (bridgeState.isOutdated) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -464,7 +484,7 @@ fun PluginEditorSheet(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Outdated ReaMix_Bridge.lua detected in REAPER. Please replace the script and restart REAPER.",
+                            text = "Outdated ReaMix_Bridge.lua detected (${bridgeState.version ?: "legacy"}). Update to v2.8 in REAPER for Universal EQ, Plugin Browser, Color Sync & Automation.",
                             color = StudioColors.SoloActive,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -503,18 +523,16 @@ fun PluginEditorSheet(
                         ParametricEqEditorContent(
                             fxKey = fxKey,
                             bands = eqBands,
+                            eqInfo = fxInfo.eqInfo,
                             selectedBandIndex = selectedBandIndex,
                             maxGainScaleDb = maxGainScaleDb,
                             isReaEq = fxInfo.isReaEq,
                             useCalibratedPhysicalReaEq = hasCalibratedReaEq,
+                            useUniversalEq = hasUniversalEq,
                             isLandscape = isLandscape,
                             hapticEnabled = hapticEnabled,
                             onToggleGainScale = {
-                                maxGainScaleDb = if (maxGainScaleDb <= 13.0) {
-                                    EqMath.EXTENDED_MAX_GAIN_DB
-                                } else {
-                                    EqMath.DEFAULT_MAX_GAIN_DB
-                                }
+                                maxGainScaleDb = EqMath.nextGainScale(maxGainScaleDb)
                             },
                             onSelectBand = { selectedBandIndex = it },
                             onParamDragStart = onParamDragStart,
@@ -527,6 +545,14 @@ fun PluginEditorSheet(
                             onAddReaEqBand = onAddReaEqBand,
                             onDeleteReaEqBand = onDeleteReaEqBand,
                             onResetReaEqBand = onResetReaEqBand,
+                            onUniversalEqBandDragStart = onUniversalEqBandDragStart,
+                            onUniversalEqBandChange = onUniversalEqBandChange,
+                            onUniversalEqBandDragEnd = onUniversalEqBandDragEnd,
+                            onToggleUniversalEqBandEnabled = onToggleUniversalEqBandEnabled,
+                            onSetUniversalEqBandShape = onSetUniversalEqBandShape,
+                            onAddUniversalEqBand = onAddUniversalEqBand,
+                            onDeleteUniversalEqBand = onDeleteUniversalEqBand,
+                            onResetUniversalEqBand = onResetUniversalEqBand,
                             onSetNamedConfigParm = onSetNamedConfigParm
                         )
                     } else {
@@ -573,10 +599,12 @@ fun PluginEditorSheet(
 private fun ParametricEqEditorContent(
     fxKey: String,
     bands: List<MappedEqBand>,
+    eqInfo: UniversalEqInfo?,
     selectedBandIndex: Int,
     maxGainScaleDb: Double,
     isReaEq: Boolean,
     useCalibratedPhysicalReaEq: Boolean,
+    useUniversalEq: Boolean,
     isLandscape: Boolean,
     hapticEnabled: Boolean,
     onToggleGainScale: () -> Unit,
@@ -591,10 +619,25 @@ private fun ParametricEqEditorContent(
     onAddReaEqBand: (EqFilterType, Double) -> Unit,
     onDeleteReaEqBand: (Int) -> Unit,
     onResetReaEqBand: (Int) -> Unit,
+    onUniversalEqBandDragStart: (Int) -> Unit,
+    onUniversalEqBandChange: (Int, Double?, Double?, Double?) -> Unit,
+    onUniversalEqBandDragEnd: (Int, Double?, Double?, Double?) -> Unit,
+    onToggleUniversalEqBandEnabled: (Int, Boolean) -> Unit,
+    onSetUniversalEqBandShape: (Int, EqShapeOption) -> Unit,
+    onAddUniversalEqBand: (Double, EqFilterType) -> Unit,
+    onDeleteUniversalEqBand: (Int) -> Unit,
+    onResetUniversalEqBand: (Int) -> Unit,
     onSetNamedConfigParm: (String, String) -> Unit
 ) {
-    val selectedBand = bands.firstOrNull { it.bandIndex == selectedBandIndex } ?: bands.first()
+    val selectedBand = bands.firstOrNull { it.bandIndex == selectedBandIndex } ?: bands.firstOrNull()
     var addBandMenuExpanded by remember { mutableStateOf(false) }
+
+    val canAddBand = isReaEq || (useUniversalEq && eqInfo?.canAddBand == true)
+    val canDeleteBand = when {
+        isReaEq -> bands.size > 1
+        useUniversalEq -> eqInfo?.canDeleteBand == true && bands.isNotEmpty()
+        else -> false
+    }
 
     fun freqToNormFallback(band: MappedEqBand, hz: Double): Float =
         if (band.isReaEq) EqMath.reaEqFreqHzToNorm(hz, band.logScale) else EqMath.freqToNormalizedX(hz)
@@ -607,50 +650,58 @@ private fun ParametricEqEditorContent(
         EqGraphCanvas(
             fxKey = fxKey,
             bands = bands,
-            selectedBandIndex = selectedBand.bandIndex,
+            selectedBandIndex = selectedBand?.bandIndex ?: -1,
             maxGainDb = maxGainScaleDb,
             hapticEnabled = hapticEnabled,
             onToggleGainScale = onToggleGainScale,
             onSelectBand = onSelectBand,
             onBandDragStart = { band ->
-                if (useCalibratedPhysicalReaEq) {
-                    onReaEqBandDragStart(band.bandIndex)
-                } else {
-                    onParamDragStart(band.freqParamIndex)
-                    band.gainParamIndex?.let(onParamDragStart)
+                when {
+                    useCalibratedPhysicalReaEq -> onReaEqBandDragStart(band.bandIndex)
+                    useUniversalEq -> onUniversalEqBandDragStart(band.slot)
+                    else -> {
+                        onParamDragStart(band.freqParamIndex)
+                        band.gainParamIndex?.let(onParamDragStart)
+                    }
                 }
             },
             onBandDrag = { band, freqHz, gainDb ->
-                if (useCalibratedPhysicalReaEq) {
-                    onReaEqBandChange(band.bandIndex, freqHz, gainDb, null)
-                } else {
-                    onParamChange(band.freqParamIndex, freqToNormFallback(band, freqHz), EqMath.formatFreqHz(freqHz))
-                    if (gainDb != null) {
-                        band.gainParamIndex?.let { gIdx ->
-                            onParamChange(gIdx, gainToNormFallback(band, gainDb), EqMath.formatGainDb(gainDb))
+                when {
+                    useCalibratedPhysicalReaEq -> onReaEqBandChange(band.bandIndex, freqHz, gainDb, null)
+                    useUniversalEq -> onUniversalEqBandChange(band.slot, freqHz, gainDb, null)
+                    else -> {
+                        onParamChange(band.freqParamIndex, freqToNormFallback(band, freqHz), EqMath.formatFreqHz(freqHz))
+                        if (gainDb != null) {
+                            band.gainParamIndex?.let { gIdx ->
+                                onParamChange(gIdx, gainToNormFallback(band, gainDb), EqMath.formatGainDb(gainDb))
+                            }
                         }
                     }
                 }
             },
             onBandDragEnd = { band, freqHz, gainDb ->
-                if (useCalibratedPhysicalReaEq) {
-                    onReaEqBandDragEnd(band.bandIndex, freqHz, gainDb, null)
-                } else {
-                    onParamDragEnd(band.freqParamIndex, freqToNormFallback(band, freqHz), EqMath.formatFreqHz(freqHz))
-                    if (gainDb != null) {
-                        band.gainParamIndex?.let { gIdx ->
-                            onParamDragEnd(gIdx, gainToNormFallback(band, gainDb), EqMath.formatGainDb(gainDb))
+                when {
+                    useCalibratedPhysicalReaEq -> onReaEqBandDragEnd(band.bandIndex, freqHz, gainDb, null)
+                    useUniversalEq -> onUniversalEqBandDragEnd(band.slot, freqHz, gainDb, null)
+                    else -> {
+                        onParamDragEnd(band.freqParamIndex, freqToNormFallback(band, freqHz), EqMath.formatFreqHz(freqHz))
+                        if (gainDb != null) {
+                            band.gainParamIndex?.let { gIdx ->
+                                onParamDragEnd(gIdx, gainToNormFallback(band, gainDb), EqMath.formatGainDb(gainDb))
+                            }
                         }
                     }
                 }
             },
             onBandDoubleTapResetGain = { band ->
-                if (useCalibratedPhysicalReaEq) {
-                    onReaEqBandDragEnd(band.bandIndex, null, 0.0, null)
-                } else {
-                    band.gainParamIndex?.let { gIdx ->
-                        val unityNorm = if (band.isReaEq) EqMath.gainDbToReaEqNorm(0.0, band.gainMaxRaw) else 0.5f
-                        onParamDragEnd(gIdx, unityNorm, "0.0 dB")
+                when {
+                    useCalibratedPhysicalReaEq -> onReaEqBandDragEnd(band.bandIndex, null, 0.0, null)
+                    useUniversalEq -> onUniversalEqBandDragEnd(band.slot, null, 0.0, null)
+                    else -> {
+                        band.gainParamIndex?.let { gIdx ->
+                            val unityNorm = if (band.isReaEq) EqMath.gainDbToReaEqNorm(0.0, band.gainMaxRaw) else 0.5f
+                            onParamDragEnd(gIdx, unityNorm, "0.0 dB")
+                        }
                     }
                 }
             },
@@ -672,44 +723,54 @@ private fun ParametricEqEditorContent(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                bands.forEach { band ->
-                    val isSelected = band.bandIndex == selectedBand.bandIndex
-                    val bandColor = Color(band.colorArgb)
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(
-                                if (isSelected) bandColor.copy(alpha = 0.22f) else StudioColors.ElevatedSurface
-                            )
-                            .border(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) bandColor else StudioColors.Border,
-                                shape = RoundedCornerShape(7.dp)
-                            )
-                            .clickable { onSelectBand(band.bandIndex) }
-                            .padding(horizontal = 9.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(
+                if (bands.isEmpty()) {
+                    Text(
+                        text = "0 active bands",
+                        color = StudioColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                } else {
+                    bands.forEach { band ->
+                        val isSelected = selectedBand != null && band.bandIndex == selectedBand.bandIndex
+                        val bandColor = Color(band.colorArgb)
+                        Row(
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (band.isEnabled) bandColor else StudioColors.TextMuted)
-                        )
-                        Text(
-                            text = "${band.bandIndex + 1} ${band.filterType.shortLabel}",
-                            color = if (isSelected) Color.White else StudioColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        )
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(
+                                    if (isSelected) bandColor.copy(alpha = 0.22f) else StudioColors.ElevatedSurface
+                                )
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) bandColor else StudioColors.Border,
+                                    shape = RoundedCornerShape(7.dp)
+                                )
+                                .clickable { onSelectBand(band.bandIndex) }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (band.isEnabled) bandColor else StudioColors.TextMuted)
+                            )
+                            Text(
+                                text = "${band.slot} ${band.filterType.shortLabel}",
+                                color = if (isSelected) Color.White else StudioColors.TextSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
 
             // Pinned "+ Add" button always visible on the right edge in Portrait & Landscape
-            if (isReaEq) {
+            if (canAddBand) {
                 Box {
                     Row(
                         modifier = Modifier
@@ -741,7 +802,21 @@ private fun ParametricEqEditorContent(
                         onDismissRequest = { addBandMenuExpanded = false },
                         containerColor = StudioColors.ElevatedSurface
                     ) {
-                        EqFilterType.SELECTABLE_TYPES.forEach { filterType ->
+                        val addTypes = if (isReaEq) {
+                            EqFilterType.SELECTABLE_TYPES
+                        } else {
+                            listOf(
+                                EqFilterType.BAND,
+                                EqFilterType.LOW_SHELF,
+                                EqFilterType.HIGH_SHELF,
+                                EqFilterType.HIGH_PASS,
+                                EqFilterType.LOW_PASS,
+                                EqFilterType.NOTCH,
+                                EqFilterType.BAND_PASS,
+                                EqFilterType.TILT_SHELF
+                            )
+                        }
+                        addTypes.forEach { filterType ->
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -754,13 +829,39 @@ private fun ParametricEqEditorContent(
                                 onClick = {
                                     addBandMenuExpanded = false
                                     val freq = EqMath.suggestNextBandFrequency(bands)
-                                    onAddReaEqBand(filterType, freq)
+                                    if (isReaEq) {
+                                        onAddReaEqBand(filterType, freq)
+                                    } else {
+                                        onAddUniversalEqBand(freq, filterType)
+                                    }
                                 }
                             )
                         }
                     }
                 }
             }
+        }
+
+        if (selectedBand == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .brushedAluminumSurface(cornerRadius = 8.dp)
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (canAddBand) {
+                        "No active bands in this EQ yet. Tap + Add to create your first band."
+                    } else {
+                        "No editable EQ bands detected. Switch to All Params to inspect every parameter."
+                    },
+                    color = StudioColors.TextSecondary,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+            return
         }
 
         // Selected Band Control Strip (19-inch Rack Panel: On/Off + Delete + Reset + Filter Types + Precision Sliders)
@@ -771,48 +872,70 @@ private fun ParametricEqEditorContent(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (isReaEq) {
+            val bandColor = Color(selectedBand.colorArgb)
+            val showBandActionsRow = isReaEq || useUniversalEq
+
+            if (showBandActionsRow) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    val bandColor = Color(selectedBand.colorArgb)
-                    // BAND X ON / OFF
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (selectedBand.isEnabled) bandColor.copy(alpha = 0.22f)
-                                else StudioColors.ChannelStrip
+                    val canToggleEnable = isReaEq || selectedBand.enableParamIndex != null
+                    if (canToggleEnable) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (selectedBand.isEnabled) bandColor.copy(alpha = 0.22f)
+                                    else StudioColors.ChannelStrip
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selectedBand.isEnabled) bandColor else StudioColors.Border,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .clickable {
+                                    if (isReaEq) {
+                                        val nextVal = if (selectedBand.isEnabled) "0" else "1"
+                                        onSetNamedConfigParm("BANDENABLED${selectedBand.bandIndex}", nextVal)
+                                    } else {
+                                        onToggleUniversalEqBandEnabled(selectedBand.slot, !selectedBand.isEnabled)
+                                    }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (selectedBand.isEnabled) "BAND ${selectedBand.slot} ON" else "BAND ${selectedBand.slot} OFF",
+                                color = if (selectedBand.isEnabled) bandColor else StudioColors.TextMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
                             )
-                            .border(
-                                1.dp,
-                                if (selectedBand.isEnabled) bandColor else StudioColors.Border,
-                                RoundedCornerShape(6.dp)
-                            )
-                            .clickable {
-                                val nextVal = if (selectedBand.isEnabled) "0" else "1"
-                                onSetNamedConfigParm("BANDENABLED${selectedBand.bandIndex}", nextVal)
-                            }
-                            .padding(horizontal = 9.dp, vertical = 6.dp)
-                    ) {
+                        }
+                    } else {
                         Text(
-                            text = if (selectedBand.isEnabled) "BAND ${selectedBand.bandIndex + 1} ON" else "BAND ${selectedBand.bandIndex + 1} OFF",
-                            color = if (selectedBand.isEnabled) bandColor else StudioColors.TextMuted,
-                            fontSize = 10.sp,
+                            text = "BAND ${selectedBand.slot}",
+                            color = bandColor,
+                            fontSize = 10.5.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         )
                     }
 
-                    // Reset Band (0.0 dB, 1.00 oct)
+                    // Reset Band (0.0 dB, Unity Q/BW)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(StudioColors.ChannelStrip)
                             .border(1.dp, StudioColors.Border, RoundedCornerShape(6.dp))
-                            .clickable { onResetReaEqBand(selectedBand.bandIndex) }
+                            .clickable {
+                                if (isReaEq) {
+                                    onResetReaEqBand(selectedBand.bandIndex)
+                                } else {
+                                    onResetUniversalEqBand(selectedBand.slot)
+                                }
+                            }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -832,82 +955,137 @@ private fun ParametricEqEditorContent(
                         )
                     }
 
-                    // Delete Band Button (disabled when only 1 band remains)
-                    val canDelete = bands.size > 1
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(
-                                if (canDelete) StudioColors.MuteActive.copy(alpha = 0.14f)
-                                else StudioColors.ChannelStrip
-                            )
-                            .border(
-                                1.dp,
-                                if (canDelete) StudioColors.MuteActive.copy(alpha = 0.7f) else StudioColors.Border,
-                                RoundedCornerShape(6.dp)
-                            )
-                            .clickable(enabled = canDelete) { onDeleteReaEqBand(selectedBand.bandIndex) }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete Band",
-                            tint = if (canDelete) StudioColors.MuteActive else StudioColors.TextMuted,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Delete",
-                            color = if (canDelete) StudioColors.MuteActive else StudioColors.TextMuted,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-
-                // Filter Type Chips Row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    EqFilterType.SELECTABLE_TYPES.forEach { type ->
-                        val isTypeSelected = selectedBand.filterType == type
-                        Box(
+                    // Delete Band Button (shown for ReaEQ & dynamic third-party EQs like Pro-Q 3/4)
+                    if (isReaEq || eqInfo?.canDeleteBand == true) {
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
+                                .clip(RoundedCornerShape(6.dp))
                                 .background(
-                                    if (isTypeSelected) StudioColors.SelectedAccent.copy(alpha = 0.22f)
+                                    if (canDeleteBand) StudioColors.MuteActive.copy(alpha = 0.14f)
                                     else StudioColors.ChannelStrip
                                 )
                                 .border(
                                     1.dp,
-                                    if (isTypeSelected) StudioColors.SelectedAccent else StudioColors.Border,
-                                    RoundedCornerShape(5.dp)
+                                    if (canDeleteBand) StudioColors.MuteActive.copy(alpha = 0.7f) else StudioColors.Border,
+                                    RoundedCornerShape(6.dp)
                                 )
-                                .clickable {
-                                    onSetReaEqBandType(selectedBand.bandIndex, type)
+                                .clickable(enabled = canDeleteBand) {
+                                    if (isReaEq) {
+                                        onDeleteReaEqBand(selectedBand.bandIndex)
+                                    } else {
+                                        onDeleteUniversalEqBand(selectedBand.slot)
+                                    }
                                 }
-                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Text(
-                                text = type.displayName,
-                                color = if (isTypeSelected) StudioColors.SelectedAccent else StudioColors.TextSecondary,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete Band",
+                                tint = if (canDeleteBand) StudioColors.MuteActive else StudioColors.TextMuted,
+                                modifier = Modifier.size(14.dp)
                             )
+                            Text(
+                                text = "Delete",
+                                color = if (canDeleteBand) StudioColors.MuteActive else StudioColors.TextMuted,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    if (useUniversalEq && selectedBand.rawTypeLabel.isNotBlank()) {
+                        Text(
+                            text = selectedBand.rawTypeLabel,
+                            color = StudioColors.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // Filter Shape / Type Chips Row (ReaEQ fixed list OR dynamic third-party shapeOptions)
+                if (isReaEq) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        EqFilterType.SELECTABLE_TYPES.forEach { type ->
+                            val isTypeSelected = selectedBand.filterType == type
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(
+                                        if (isTypeSelected) StudioColors.SelectedAccent.copy(alpha = 0.22f)
+                                        else StudioColors.ChannelStrip
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isTypeSelected) StudioColors.SelectedAccent else StudioColors.Border,
+                                        RoundedCornerShape(5.dp)
+                                    )
+                                    .clickable {
+                                        onSetReaEqBandType(selectedBand.bandIndex, type)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = type.displayName,
+                                    color = if (isTypeSelected) StudioColors.SelectedAccent else StudioColors.TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                } else if (useUniversalEq && selectedBand.shapeOptions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        selectedBand.shapeOptions.forEach { opt ->
+                            val isTypeSelected = selectedBand.rawTypeLabel.equals(opt.label, ignoreCase = true) ||
+                                (selectedBand.rawTypeLabel.isBlank() && selectedBand.filterType == opt.filterType)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(
+                                        if (isTypeSelected) StudioColors.SelectedAccent.copy(alpha = 0.22f)
+                                        else StudioColors.ChannelStrip
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isTypeSelected) StudioColors.SelectedAccent else StudioColors.Border,
+                                        RoundedCornerShape(5.dp)
+                                    )
+                                    .clickable {
+                                        onSetUniversalEqBandShape(selectedBand.slot, opt)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = opt.label,
+                                    color = if (isTypeSelected) StudioColors.SelectedAccent else StudioColors.TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
             }
 
             // Three Precision Physical Controls: Frequency, Gain, Bandwidth/Q
-            val bandColor = Color(selectedBand.colorArgb)
             val freqLogPos = EqMath.freqToNormalizedX(selectedBand.freqHz)
             EqPrecisionSliderRow(
                 label = "FREQ",
@@ -918,17 +1096,17 @@ private fun ParametricEqEditorContent(
                 enabled = true,
                 onValueChange = { pos ->
                     val hz = EqMath.normalizedXToFreq(pos)
-                    if (useCalibratedPhysicalReaEq) {
-                        onReaEqBandChange(selectedBand.bandIndex, hz, null, null)
-                    } else {
-                        onParamChange(selectedBand.freqParamIndex, freqToNormFallback(selectedBand, hz), EqMath.formatFreqHz(hz))
+                    when {
+                        useCalibratedPhysicalReaEq -> onReaEqBandChange(selectedBand.bandIndex, hz, null, null)
+                        useUniversalEq -> onUniversalEqBandChange(selectedBand.slot, hz, null, null)
+                        else -> onParamChange(selectedBand.freqParamIndex, freqToNormFallback(selectedBand, hz), EqMath.formatFreqHz(hz))
                     }
                 },
                 onValueChangeFinished = {
-                    if (useCalibratedPhysicalReaEq) {
-                        onReaEqBandDragEnd(selectedBand.bandIndex, selectedBand.freqHz, null, null)
-                    } else {
-                        onParamDragEnd(
+                    when {
+                        useCalibratedPhysicalReaEq -> onReaEqBandDragEnd(selectedBand.bandIndex, selectedBand.freqHz, null, null)
+                        useUniversalEq -> onUniversalEqBandDragEnd(selectedBand.slot, selectedBand.freqHz, null, null)
+                        else -> onParamDragEnd(
                             selectedBand.freqParamIndex,
                             freqToNormFallback(selectedBand, selectedBand.freqHz),
                             EqMath.formatFreqHz(selectedBand.freqHz)
@@ -938,9 +1116,17 @@ private fun ParametricEqEditorContent(
             )
 
             if (selectedBand.gainParamIndex != null) {
-                // ReaEQ slider maps [-24.0 dB, +12.0 dB] cleanly with 0.0 dB notch/reset
-                val minSliderDb = if (selectedBand.isReaEq) -24.0f else -maxGainScaleDb.toFloat()
-                val maxSliderDb = if (selectedBand.isReaEq) 12.0f else maxGainScaleDb.toFloat()
+                // ReaEQ slider maps [-24.0 dB, +12.0 dB]; third-party EQs map exact plugin range (e.g. [-30, +30 dB])
+                val minSliderDb = when {
+                    selectedBand.isReaEq -> -24.0f
+                    useUniversalEq -> (eqInfo?.minGainDb ?: -maxGainScaleDb).toFloat().coerceIn(-36f, -6f)
+                    else -> -maxGainScaleDb.toFloat()
+                }
+                val maxSliderDb = when {
+                    selectedBand.isReaEq -> 12.0f
+                    useUniversalEq -> (eqInfo?.maxGainDb ?: maxGainScaleDb).toFloat().coerceIn(6f, 36f)
+                    else -> maxGainScaleDb.toFloat()
+                }
                 val clampedGainF = selectedBand.gainDb.toFloat().coerceIn(minSliderDb, maxSliderDb)
 
                 EqPrecisionSliderRow(
@@ -953,19 +1139,21 @@ private fun ParametricEqEditorContent(
                     notchValue = if (selectedBand.supportsGain) 0.0f else null,
                     onValueLabelTap = if (selectedBand.supportsGain) {
                         {
-                            if (useCalibratedPhysicalReaEq) {
-                                onReaEqBandDragEnd(selectedBand.bandIndex, null, 0.0, null)
-                            } else {
-                                val unityNorm = if (selectedBand.isReaEq) 0.25f else 0.5f
-                                onParamDragEnd(selectedBand.gainParamIndex, unityNorm, "0.0 dB")
+                            when {
+                                useCalibratedPhysicalReaEq -> onReaEqBandDragEnd(selectedBand.bandIndex, null, 0.0, null)
+                                useUniversalEq -> onUniversalEqBandDragEnd(selectedBand.slot, null, 0.0, null)
+                                else -> {
+                                    val unityNorm = if (selectedBand.isReaEq) 0.25f else 0.5f
+                                    onParamDragEnd(selectedBand.gainParamIndex, unityNorm, "0.0 dB")
+                                }
                             }
                         }
                     } else null,
                     onValueChange = { db ->
-                        if (useCalibratedPhysicalReaEq) {
-                            onReaEqBandChange(selectedBand.bandIndex, null, db.toDouble(), null)
-                        } else {
-                            onParamChange(
+                        when {
+                            useCalibratedPhysicalReaEq -> onReaEqBandChange(selectedBand.bandIndex, null, db.toDouble(), null)
+                            useUniversalEq -> onUniversalEqBandChange(selectedBand.slot, null, db.toDouble(), null)
+                            else -> onParamChange(
                                 selectedBand.gainParamIndex,
                                 gainToNormFallback(selectedBand, db.toDouble()),
                                 EqMath.formatGainDb(db.toDouble())
@@ -973,10 +1161,10 @@ private fun ParametricEqEditorContent(
                         }
                     },
                     onValueChangeFinished = {
-                        if (useCalibratedPhysicalReaEq) {
-                            onReaEqBandDragEnd(selectedBand.bandIndex, null, selectedBand.gainDb, null)
-                        } else {
-                            onParamDragEnd(
+                        when {
+                            useCalibratedPhysicalReaEq -> onReaEqBandDragEnd(selectedBand.bandIndex, null, selectedBand.gainDb, null)
+                            useUniversalEq -> onUniversalEqBandDragEnd(selectedBand.slot, null, selectedBand.gainDb, null)
+                            else -> onParamDragEnd(
                                 selectedBand.gainParamIndex,
                                 gainToNormFallback(selectedBand, selectedBand.gainDb),
                                 EqMath.formatGainDb(selectedBand.gainDb)
@@ -987,37 +1175,73 @@ private fun ParametricEqEditorContent(
             }
 
             if (selectedBand.bwParamIndex != null) {
-                val bwVal = selectedBand.bandwidthOctaves.toFloat().coerceIn(0.05f, 4.0f)
-                EqPrecisionSliderRow(
-                    label = if (selectedBand.isReaEq) "BW" else "Q",
-                    valueText = selectedBand.bwFormatted,
-                    value = bwVal,
-                    valueRange = 0.05f..4.0f,
-                    accentColor = bandColor,
-                    enabled = true,
-                    onValueChange = { oct ->
-                        if (useCalibratedPhysicalReaEq) {
-                            onReaEqBandChange(selectedBand.bandIndex, null, null, oct.toDouble())
-                        } else {
-                            onParamChange(
-                                selectedBand.bwParamIndex,
-                                EqMath.octavesToReaEqNorm(oct.toDouble()),
-                                EqMath.formatBandwidthOct(oct.toDouble())
-                            )
+                if (selectedBand.qMode == EqQMode.Q) {
+                    val qPos = EqMath.qToSliderPos(selectedBand.qOrBw)
+                    EqPrecisionSliderRow(
+                        label = "Q",
+                        valueText = selectedBand.bwFormatted.ifBlank { EqMath.formatQFactor(selectedBand.qOrBw) },
+                        value = qPos,
+                        valueRange = 0f..1f,
+                        accentColor = bandColor,
+                        enabled = true,
+                        onValueLabelTap = {
+                            if (useUniversalEq) {
+                                onUniversalEqBandDragEnd(selectedBand.slot, null, null, 1.0)
+                            }
+                        },
+                        onValueChange = { pos ->
+                            val q = EqMath.sliderPosToQ(pos)
+                            if (useUniversalEq) {
+                                onUniversalEqBandChange(selectedBand.slot, null, null, q)
+                            } else {
+                                onParamChange(selectedBand.bwParamIndex, pos, EqMath.formatQFactor(q))
+                            }
+                        },
+                        onValueChangeFinished = {
+                            if (useUniversalEq) {
+                                onUniversalEqBandDragEnd(selectedBand.slot, null, null, selectedBand.qOrBw)
+                            } else {
+                                onParamDragEnd(
+                                    selectedBand.bwParamIndex,
+                                    EqMath.qToSliderPos(selectedBand.qOrBw),
+                                    EqMath.formatQFactor(selectedBand.qOrBw)
+                                )
+                            }
                         }
-                    },
-                    onValueChangeFinished = {
-                        if (useCalibratedPhysicalReaEq) {
-                            onReaEqBandDragEnd(selectedBand.bandIndex, null, null, selectedBand.bandwidthOctaves)
-                        } else {
-                            onParamDragEnd(
-                                selectedBand.bwParamIndex,
-                                EqMath.octavesToReaEqNorm(selectedBand.bandwidthOctaves),
-                                EqMath.formatBandwidthOct(selectedBand.bandwidthOctaves)
-                            )
+                    )
+                } else {
+                    val bwVal = selectedBand.bandwidthOctaves.toFloat().coerceIn(0.05f, 4.0f)
+                    EqPrecisionSliderRow(
+                        label = if (selectedBand.isReaEq) "BW" else "Q",
+                        valueText = selectedBand.bwFormatted,
+                        value = bwVal,
+                        valueRange = 0.05f..4.0f,
+                        accentColor = bandColor,
+                        enabled = true,
+                        onValueChange = { oct ->
+                            when {
+                                useCalibratedPhysicalReaEq -> onReaEqBandChange(selectedBand.bandIndex, null, null, oct.toDouble())
+                                useUniversalEq -> onUniversalEqBandChange(selectedBand.slot, null, null, oct.toDouble())
+                                else -> onParamChange(
+                                    selectedBand.bwParamIndex,
+                                    EqMath.octavesToReaEqNorm(oct.toDouble()),
+                                    EqMath.formatBandwidthOct(oct.toDouble())
+                                )
+                            }
+                        },
+                        onValueChangeFinished = {
+                            when {
+                                useCalibratedPhysicalReaEq -> onReaEqBandDragEnd(selectedBand.bandIndex, null, null, selectedBand.bandwidthOctaves)
+                                useUniversalEq -> onUniversalEqBandDragEnd(selectedBand.slot, null, null, selectedBand.bandwidthOctaves)
+                                else -> onParamDragEnd(
+                                    selectedBand.bwParamIndex,
+                                    EqMath.octavesToReaEqNorm(selectedBand.bandwidthOctaves),
+                                    EqMath.formatBandwidthOct(selectedBand.bandwidthOctaves)
+                                )
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }

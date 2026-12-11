@@ -24,9 +24,13 @@ object EqMath {
     const val MIN_FREQ_HZ = 20.0
     const val MAX_FREQ_HZ = 24_000.0
     const val DEFAULT_MAX_GAIN_DB = 12.0
+    const val SCALE_18_DB = 18.0
     const val EXTENDED_MAX_GAIN_DB = 24.0
+    const val SCALE_30_DB = 30.0
     const val MIN_BW_OCT = 0.01
     const val MAX_BW_OCT = 4.0
+    const val MIN_Q_FACTOR = 0.1
+    const val MAX_Q_FACTOR = 18.0
     const val SAMPLE_RATE_HZ = 48_000.0
     private const val NON_LOG_CURVE_K = 400.0
 
@@ -45,12 +49,21 @@ object EqMath {
         20000.0 to "20k"
     )
 
-    fun gridGainsForScale(maxAbsDb: Double): List<Double> =
-        if (maxAbsDb <= 13.0) {
-            listOf(12.0, 9.0, 6.0, 3.0, 0.0, -3.0, -6.0, -9.0, -12.0)
-        } else {
-            listOf(24.0, 18.0, 12.0, 6.0, 0.0, -6.0, -12.0, -18.0, -24.0)
-        }
+    fun gridGainsForScale(maxAbsDb: Double): List<Double> = when {
+        maxAbsDb <= 13.0 -> listOf(12.0, 9.0, 6.0, 3.0, 0.0, -3.0, -6.0, -9.0, -12.0)
+        maxAbsDb <= 20.0 -> listOf(18.0, 12.0, 6.0, 0.0, -6.0, -12.0, -18.0)
+        maxAbsDb <= 26.0 -> listOf(24.0, 18.0, 12.0, 6.0, 0.0, -6.0, -12.0, -18.0, -24.0)
+        else -> listOf(30.0, 20.0, 10.0, 0.0, -10.0, -20.0, -30.0)
+    }
+
+    /**
+     * Cycles EQ graph vertical dB range cleanly: ±12 dB -> ±18 dB -> ±30 dB -> ±12 dB.
+     */
+    fun nextGainScale(current: Double): Double = when {
+        current <= 13.0 -> SCALE_18_DB
+        current <= 20.0 -> SCALE_30_DB
+        else -> DEFAULT_MAX_GAIN_DB
+    }
 
     val BAND_COLORS: List<Long> = listOf(
         0xFF00E5FFL, // Cyan
@@ -235,7 +248,7 @@ object EqMath {
         if (lower.contains("-inf") || lower.contains("-\u221e")) return -90.0
         val match = Regex("([-+]?\\d+(?:\\.\\d+)?)").find(lower) ?: return null
         val number = match.groupValues[1].toDoubleOrNull() ?: return null
-        return number.coerceIn(-90.0, EXTENDED_MAX_GAIN_DB)
+        return number.coerceIn(-90.0, 36.0)
     }
 
     fun parseBandwidthFromFormatted(formatted: String): Double? {
@@ -243,7 +256,7 @@ object EqMath {
         if (lower.isEmpty()) return null
         val match = Regex("([-+]?\\d+(?:\\.\\d+)?)").find(lower) ?: return null
         val number = match.groupValues[1].toDoubleOrNull() ?: return null
-        return number.coerceIn(MIN_BW_OCT, 6.0)
+        return number.coerceIn(MIN_BW_OCT, 40.0)
     }
 
     fun formatFreqHz(freqHz: Double): String {
@@ -267,6 +280,19 @@ object EqMath {
 
     fun formatBandwidthOct(bwOct: Double): String =
         String.format(Locale.US, "%.2f oct", bwOct.coerceIn(MIN_BW_OCT, MAX_BW_OCT))
+
+    fun formatQFactor(q: Double): String =
+        String.format(Locale.US, "%.2f Q", q.coerceIn(0.025, 40.0))
+
+    fun qToSliderPos(q: Double): Float {
+        val clamped = q.coerceIn(MIN_Q_FACTOR, MAX_Q_FACTOR)
+        return (ln(clamped / MIN_Q_FACTOR) / ln(MAX_Q_FACTOR / MIN_Q_FACTOR)).toFloat().coerceIn(0f, 1f)
+    }
+
+    fun sliderPosToQ(pos: Float): Double {
+        val clamped = pos.coerceIn(0f, 1f).toDouble()
+        return MIN_Q_FACTOR * (MAX_Q_FACTOR / MIN_Q_FACTOR).pow(clamped)
+    }
 
     /**
      * Picks an uncluttered frequency for adding a new EQ band based on existing bands.
@@ -294,28 +320,43 @@ object EqMath {
         val w0 = 2.0 * PI * f0 / sampleRate
         val cosW0 = cos(w0)
         val sinW0 = sin(w0).coerceAtLeast(1e-7)
-        val bwOct = band.bandwidthOctaves.coerceIn(0.05, 4.0)
+        val isQMode = band.qMode == EqQMode.Q
 
-        // Exact RBJ bandwidth-to-alpha relation: alpha = sin(w0) * sinh(ln(2)/2 * BW * w0/sin(w0))
-        val alphaBw = sinW0 * sinh((ln(2.0) / 2.0) * bwOct * (w0 / sinW0))
-        val clampedGainDb = band.gainDb.coerceIn(-48.0, 24.0)
+        val bwOct = band.bandwidthOctaves.coerceIn(0.05, 4.0)
+        val qFactor = band.bandwidthOctaves.coerceIn(0.05, 30.0)
+
+        // Exact RBJ alpha:
+        // - ReaEQ (OCT): alpha = sin(w0) * sinh(ln(2)/2 * BW * w0/sin(w0))
+        // - Third-party Q-factor EQs (Pro-Q 4, Kirchhoff, Nova): alpha = sin(w0) / (2 * Q)
+        val alphaMain = if (isQMode) {
+            sinW0 / (2.0 * qFactor)
+        } else {
+            sinW0 * sinh((ln(2.0) / 2.0) * bwOct * (w0 / sinW0))
+        }
+
+        val clampedGainDb = band.gainDb.coerceIn(-48.0, 36.0)
         val aGain = 10.0.pow(clampedGainDb / 40.0)
+
+        val shelfSlope = if (isQMode) {
+            (qFactor / 0.70710678).coerceIn(0.15, 1.0)
+        } else {
+            (0.70 / bwOct.coerceAtLeast(0.25)).coerceIn(0.15, 1.0)
+        }
 
         return when (band.filterType) {
             EqFilterType.BAND -> {
                 BiquadCoeffs(
-                    b0 = 1.0 + alphaBw * aGain,
+                    b0 = 1.0 + alphaMain * aGain,
                     b1 = -2.0 * cosW0,
-                    b2 = 1.0 - alphaBw * aGain,
-                    a0 = 1.0 + alphaBw / aGain,
+                    b2 = 1.0 - alphaMain * aGain,
+                    a0 = 1.0 + alphaMain / aGain,
                     a1 = -2.0 * cosW0,
-                    a2 = 1.0 - alphaBw / aGain
+                    a2 = 1.0 - alphaMain / aGain
                 )
             }
             EqFilterType.LOW_SHELF -> {
                 // Monotonic RBJ Audio EQ Cookbook shelf with slope S strictly in [0.15, 1.0]
                 // Guarantees zero resonant dip/undershoot or overshoot next to the corner frequency
-                val shelfSlope = (0.70 / bwOct.coerceAtLeast(0.25)).coerceIn(0.15, 1.0)
                 val shelfAlpha = (sinW0 / 2.0) * sqrt(
                     ((aGain + 1.0 / aGain) * (1.0 / shelfSlope - 1.0) + 2.0).coerceAtLeast(0.0)
                 )
@@ -329,8 +370,7 @@ object EqMath {
                     a2 = (aGain + 1.0) + (aGain - 1.0) * cosW0 - twoSqrtAAlpha
                 )
             }
-            EqFilterType.HIGH_SHELF -> {
-                val shelfSlope = (0.70 / bwOct.coerceAtLeast(0.25)).coerceIn(0.15, 1.0)
+            EqFilterType.HIGH_SHELF, EqFilterType.TILT_SHELF -> {
                 val shelfAlpha = (sinW0 / 2.0) * sqrt(
                     ((aGain + 1.0 / aGain) * (1.0 / shelfSlope - 1.0) + 2.0).coerceAtLeast(0.0)
                 )
@@ -345,7 +385,7 @@ object EqMath {
                 )
             }
             EqFilterType.LOW_PASS -> {
-                val lpQ = octavesToQ(bwOct).coerceIn(0.35, 12.0)
+                val lpQ = if (isQMode) qFactor.coerceIn(0.35, 12.0) else octavesToQ(bwOct).coerceIn(0.35, 12.0)
                 val alphaLp = sinW0 / (2.0 * lpQ)
                 BiquadCoeffs(
                     b0 = (1.0 - cosW0) / 2.0,
@@ -357,7 +397,7 @@ object EqMath {
                 )
             }
             EqFilterType.HIGH_PASS -> {
-                val hpQ = octavesToQ(bwOct).coerceIn(0.35, 12.0)
+                val hpQ = if (isQMode) qFactor.coerceIn(0.35, 12.0) else octavesToQ(bwOct).coerceIn(0.35, 12.0)
                 val alphaHp = sinW0 / (2.0 * hpQ)
                 BiquadCoeffs(
                     b0 = (1.0 + cosW0) / 2.0,
@@ -373,45 +413,35 @@ object EqMath {
                     b0 = 1.0,
                     b1 = -2.0 * cosW0,
                     b2 = 1.0,
-                    a0 = 1.0 + alphaBw,
+                    a0 = 1.0 + alphaMain,
                     a1 = -2.0 * cosW0,
-                    a2 = 1.0 - alphaBw
+                    a2 = 1.0 - alphaMain
                 )
             }
             EqFilterType.BAND_PASS, EqFilterType.PARALLEL_BAND_PASS -> {
                 BiquadCoeffs(
-                    b0 = alphaBw,
+                    b0 = alphaMain,
                     b1 = 0.0,
-                    b2 = -alphaBw,
-                    a0 = 1.0 + alphaBw,
+                    b2 = -alphaMain,
+                    a0 = 1.0 + alphaMain,
                     a1 = -2.0 * cosW0,
-                    a2 = 1.0 - alphaBw
+                    a2 = 1.0 - alphaMain
                 )
             }
             EqFilterType.ALL_PASS -> {
                 BiquadCoeffs(
-                    b0 = 1.0 - alphaBw,
+                    b0 = 1.0 - alphaMain,
                     b1 = -2.0 * cosW0,
-                    b2 = 1.0 + alphaBw,
-                    a0 = 1.0 + alphaBw,
+                    b2 = 1.0 + alphaMain,
+                    a0 = 1.0 + alphaMain,
                     a1 = -2.0 * cosW0,
-                    a2 = 1.0 - alphaBw
+                    a2 = 1.0 - alphaMain
                 )
             }
         }
     }
 
-    /**
-     * Evaluates a single biquad band's magnitude response in dB at [evalFreqHz].
-     * Disabled bands are skipped completely and return 0.0 dB.
-     */
-    fun evaluateBandResponseDb(
-        band: MappedEqBand,
-        evalFreqHz: Double,
-        sampleRate: Double = SAMPLE_RATE_HZ
-    ): Double {
-        if (!band.isEnabled) return 0.0
-        val c = computeBandCoeffs(band, sampleRate)
+    private fun evaluateCoeffsDb(c: BiquadCoeffs, evalFreqHz: Double, sampleRate: Double): Double {
         val b0 = c.b0 / c.a0
         val b1 = c.b1 / c.a0
         val b2 = c.b2 / c.a0
@@ -433,6 +463,34 @@ object EqMath {
         val denMagSq = (denRe * denRe + denIm * denIm).coerceAtLeast(1e-20)
         val mag = sqrt(numMagSq / denMagSq).coerceAtLeast(1e-6)
         return (20.0 * log10(mag)).coerceIn(-48.0, 48.0)
+    }
+
+    /**
+     * Evaluates a single biquad band's magnitude response in dB at [evalFreqHz].
+     * Disabled bands are skipped completely and return 0.0 dB.
+     */
+    fun evaluateBandResponseDb(
+        band: MappedEqBand,
+        evalFreqHz: Double,
+        sampleRate: Double = SAMPLE_RATE_HZ
+    ): Double {
+        if (!band.isEnabled) return 0.0
+        if (band.filterType == EqFilterType.TILT_SHELF) {
+            if (abs(band.gainDb) < 0.01) return 0.0
+            val halfGain = band.gainDb / 2.0
+            val lowHalf = computeBandCoeffs(
+                band.copy(filterType = EqFilterType.LOW_SHELF, gainDb = -halfGain),
+                sampleRate
+            )
+            val highHalf = computeBandCoeffs(
+                band.copy(filterType = EqFilterType.HIGH_SHELF, gainDb = halfGain),
+                sampleRate
+            )
+            return (evaluateCoeffsDb(lowHalf, evalFreqHz, sampleRate) +
+                evaluateCoeffsDb(highHalf, evalFreqHz, sampleRate)).coerceIn(-48.0, 48.0)
+        }
+        val c = computeBandCoeffs(band, sampleRate)
+        return evaluateCoeffsDb(c, evalFreqHz, sampleRate)
     }
 
     /**
@@ -544,12 +602,13 @@ class EqBandLockTracker(
 object EqBandMapper {
 
     fun extractBands(fxInfo: FxPluginInfo): List<MappedEqBand> {
-        // 1. Prefer calibrated ReaEQ v3 physical data directly from REAPER
+        // 1. Prefer calibrated ReaEQ physical data directly from REAPER
         val reaEq = fxInfo.reaEqInfo
         if (reaEq != null && reaEq.bands.isNotEmpty()) {
             return reaEq.bands.map { detail ->
                 MappedEqBand(
                     bandIndex = detail.bandIndex,
+                    slot = detail.bandIndex + 1,
                     freqParamIndex = detail.freqParamIndex,
                     gainParamIndex = detail.gainParamIndex,
                     bwParamIndex = detail.bwParamIndex,
@@ -558,6 +617,7 @@ object EqBandMapper {
                     freqHz = detail.freqHz.coerceIn(EqMath.MIN_FREQ_HZ, EqMath.MAX_FREQ_HZ),
                     gainDb = detail.gainDb,
                     bandwidthOctaves = detail.bwOct.coerceIn(EqMath.MIN_BW_OCT, EqMath.MAX_BW_OCT),
+                    qMode = EqQMode.OCT,
                     freqNormalized = detail.freqNorm,
                     gainNormalized = detail.gainNorm,
                     bwNormalized = detail.bwNorm,
@@ -571,7 +631,53 @@ object EqBandMapper {
                     gainMaxDb = detail.gainMaxDb,
                     gainMinRaw = detail.gainMinRaw,
                     gainMaxRaw = detail.gainMaxRaw,
+                    rawTypeLabel = detail.filterType.displayName,
                     colorArgb = EqMath.BAND_COLORS[detail.bandIndex % EqMath.BAND_COLORS.size]
+                )
+            }
+        }
+
+        // 2. Unified v2.7 Universal EQ engine (FabFilter Pro-Q 4/3, Kirchhoff-EQ, TDR Nova, Waves F6, etc.)
+        val eq = fxInfo.eqInfo
+        if (eq != null) {
+            return eq.bands.map { detail ->
+                val isQ = eq.qMode == EqQMode.Q
+                val clampedQOrBw = if (isQ) {
+                    detail.qOrBw.coerceIn(0.025, 40.0)
+                } else {
+                    detail.qOrBw.coerceIn(EqMath.MIN_BW_OCT, EqMath.MAX_BW_OCT)
+                }
+                val colorSlot = (detail.slot - 1).coerceAtLeast(0)
+                MappedEqBand(
+                    bandIndex = detail.idx,
+                    slot = detail.slot,
+                    freqParamIndex = detail.freqParamIndex,
+                    gainParamIndex = detail.gainParamIndex,
+                    bwParamIndex = detail.qParamIndex,
+                    filterType = detail.filterType,
+                    isEnabled = detail.isEnabled,
+                    freqHz = detail.freqHz.coerceIn(EqMath.MIN_FREQ_HZ, EqMath.MAX_FREQ_HZ),
+                    gainDb = detail.gainDb,
+                    bandwidthOctaves = clampedQOrBw,
+                    qMode = eq.qMode,
+                    freqNormalized = detail.freqNorm,
+                    gainNormalized = detail.gainNorm,
+                    bwNormalized = detail.qNorm,
+                    freqFormatted = detail.freqFormatted.ifBlank { EqMath.formatFreqHz(detail.freqHz) },
+                    gainFormatted = detail.gainFormatted.ifBlank { EqMath.formatGainDb(detail.gainDb) },
+                    bwFormatted = detail.qFormatted.ifBlank {
+                        if (isQ) EqMath.formatQFactor(clampedQOrBw) else EqMath.formatBandwidthOct(clampedQOrBw)
+                    },
+                    isReaEq = eq.isReaEq,
+                    logScale = false,
+                    gainMinDb = eq.minGainDb,
+                    gainMaxDb = eq.maxGainDb,
+                    rawTypeLabel = detail.rawTypeLabel.ifBlank { detail.filterType.displayName },
+                    shapeOptions = detail.shapeOptions,
+                    enableParamIndex = detail.enableParamIndex,
+                    usedParamIndex = detail.usedParamIndex,
+                    shapeParamIndex = detail.shapeParamIndex,
+                    colorArgb = EqMath.BAND_COLORS[colorSlot % EqMath.BAND_COLORS.size]
                 )
             }
         }
@@ -720,10 +826,11 @@ object EqBandMapper {
     private fun inferFilterTypeFromName(paramName: String): EqFilterType {
         val lower = paramName.lowercase(Locale.US)
         return when {
+            lower.contains("tilt") -> EqFilterType.TILT_SHELF
             lower.contains("low shelf") -> EqFilterType.LOW_SHELF
             lower.contains("high shelf") -> EqFilterType.HIGH_SHELF
-            lower.contains("low pass") || lower.contains("lpf") -> EqFilterType.LOW_PASS
-            lower.contains("high pass") || lower.contains("hpf") -> EqFilterType.HIGH_PASS
+            lower.contains("low pass") || lower.contains("high cut") || lower.contains("lpf") -> EqFilterType.LOW_PASS
+            lower.contains("high pass") || lower.contains("low cut") || lower.contains("hpf") -> EqFilterType.HIGH_PASS
             lower.contains("notch") -> EqFilterType.NOTCH
             lower.contains("parallel") -> EqFilterType.PARALLEL_BAND_PASS
             lower.contains("band pass") -> EqFilterType.BAND_PASS

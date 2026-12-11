@@ -4,14 +4,21 @@ import com.reamix.remote.data.model.AudioInputChannel
 import com.reamix.remote.data.model.AudioMath
 import com.reamix.remote.data.model.BridgeCmdResult
 import com.reamix.remote.data.model.BridgeState
+import com.reamix.remote.data.model.EqEngine
 import com.reamix.remote.data.model.EqFilterType
+import com.reamix.remote.data.model.EqQMode
+import com.reamix.remote.data.model.EqShapeOption
 import com.reamix.remote.data.model.FxParamAck
 import com.reamix.remote.data.model.FxParameter
 import com.reamix.remote.data.model.FxPluginInfo
+import com.reamix.remote.data.model.GlobalAutomationOverride
 import com.reamix.remote.data.model.InputsSnapshot
+import com.reamix.remote.data.model.InstalledFxItem
+import com.reamix.remote.data.model.InstalledFxPage
 import com.reamix.remote.data.model.MarkersRegionsSnapshot
 import com.reamix.remote.data.model.MidiInputDevice
 import com.reamix.remote.data.model.PlayState
+import com.reamix.remote.data.model.PluginNameSanitizer
 import com.reamix.remote.data.model.ReaEqBandAck
 import com.reamix.remote.data.model.ReaEqBandConfig
 import com.reamix.remote.data.model.ReaEqBandDetail
@@ -23,10 +30,13 @@ import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.data.model.TimelineData
 import com.reamix.remote.data.model.TimelineMediaItem
 import com.reamix.remote.data.model.TimelineTrackLane
+import com.reamix.remote.data.model.TrackAutomationMode
 import com.reamix.remote.data.model.TrackFlags
 import com.reamix.remote.data.model.TrackFxItem
 import com.reamix.remote.data.model.TrackSend
 import com.reamix.remote.data.model.TransportState
+import com.reamix.remote.data.model.UniversalEqBandDetail
+import com.reamix.remote.data.model.UniversalEqInfo
 
 /**
  * Defensive parser for REAPER's built-in WebRC tab-separated text responses,
@@ -302,13 +312,30 @@ object ReaperResponseParser {
             val tsNum = (root["ts_num"] as? Number)?.toInt()?.takeIf { it > 0 }
             val tsDen = (root["ts_den"] as? Number)?.toInt()?.takeIf { it > 0 }
             val hb = (root["hb"] as? Number)?.toLong()
+            val gao = (root["gao"] as? Number)?.toInt()?.let { GlobalAutomationOverride.fromCode(it) }
+                ?: GlobalAutomationOverride.OFF
+            val amMap = linkedMapOf<Int, TrackAutomationMode>()
+            val rawAm = root["am"] as? List<*>
+            rawAm?.forEachIndexed { idx, entry ->
+                val code = (entry as? Number)?.toInt() ?: 0
+                amMap[idx] = TrackAutomationMode.fromCode(code)
+            }
+            val tcMap = linkedMapOf<Int, Long?>()
+            val rawTc = root["tc"] as? List<*>
+            rawTc?.forEachIndexed { idx, entry ->
+                val hex = (entry as? String)?.trim().orEmpty()
+                tcMap[idx] = if (hex.isEmpty()) null else parseTrackColor(hex)
+            }
             return BridgeState(
                 isOnline = isOnline,
                 version = version,
                 bpm = bpm,
                 timeSigNum = tsNum,
                 timeSigDen = tsDen,
-                heartbeat = hb
+                heartbeat = hb,
+                globalAutomationOverride = gao,
+                trackAutomationModes = amMap,
+                trackColors = tcMap
             )
         }
 
@@ -489,6 +516,8 @@ object ReaperResponseParser {
 
         val reaEqObj = root["reaeq"] as? Map<*, *>
         val reaEqInfo = reaEqObj?.let { parseReaEqInfoMap(it) }
+        val eqObj = root["eq"] as? Map<*, *>
+        val eqInfo = eqObj?.let { parseUniversalEqInfoMap(it) }
         val seqTag = (root["seq"] as? String)?.toLongOrNull()
             ?: (root["seq"] as? Number)?.toLong() ?: 0L
         val bridgeErr = (root["err"] as? String)?.takeIf { it.isNotBlank() }
@@ -506,9 +535,106 @@ object ReaperResponseParser {
             wetParam = wetParam,
             reaEqBands = bands,
             reaEqInfo = reaEqInfo,
+            eqInfo = eqInfo,
             timestampMs = ts,
             seqTag = seqTag,
             bridgeError = bridgeErr
+        )
+    }
+
+    private fun parseUniversalEqInfoMap(map: Map<*, *>): UniversalEqInfo {
+        val engine = EqEngine.fromWire(map["engine"] as? String)
+        val qMode = EqQMode.fromWire(map["qMode"] as? String)
+        val minFreqHz = ((map["minFreqHz"] as? Number)?.toDouble() ?: 20.0).coerceIn(10.0, 100.0)
+        val maxFreqHz = ((map["maxFreqHz"] as? Number)?.toDouble() ?: 24_000.0).coerceIn(10_000.0, 40_000.0)
+        val minGainDb = ((map["minGainDb"] as? Number)?.toDouble() ?: -24.0).coerceIn(-96.0, -6.0)
+        val maxGainDb = ((map["maxGainDb"] as? Number)?.toDouble() ?: 24.0).coerceIn(6.0, 48.0)
+        val canAddBand = (map["canAddBand"] as? Boolean) ?: false
+        val canDeleteBand = (map["canDeleteBand"] as? Boolean) ?: false
+        val maxBands = ((map["maxBands"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
+
+        val rawBands = map["bands"] as? List<*> ?: emptyList<Any?>()
+        val bands = rawBands.mapIndexedNotNull { listPos, entry ->
+            val b = entry as? Map<*, *> ?: return@mapIndexedNotNull null
+            val idx = (b["idx"] as? Number)?.toInt() ?: listPos
+            val slot = (b["slot"] as? Number)?.toInt() ?: (idx + 1)
+            val enabled = (b["enabled"] as? Boolean) ?: true
+            val typeName = b["typeName"] as? String
+            val rawLabel = (b["rawTypeLabel"] as? String).orEmpty()
+            val resolvedType = EqFilterType.fromCanonicalName(typeName)
+                ?: EqFilterType.fromParamName(rawLabel)
+                ?: EqFilterType.BAND
+
+            val rawShapes = b["shapeOptions"] as? List<*> ?: emptyList<Any?>()
+            val shapeOptions = rawShapes.mapNotNull { sEntry ->
+                val sMap = sEntry as? Map<*, *> ?: return@mapNotNull null
+                val sLabel = (sMap["label"] as? String)?.trim().orEmpty()
+                if (sLabel.isEmpty()) return@mapNotNull null
+                val sTypeName = sMap["typeName"] as? String
+                val sType = EqFilterType.fromCanonicalName(sTypeName)
+                    ?: EqFilterType.fromParamName(sLabel)
+                    ?: EqFilterType.BAND
+                val sNorm = ((sMap["norm"] as? Number)?.toFloat() ?: 0f).coerceIn(0f, 1f)
+                EqShapeOption(
+                    label = sLabel,
+                    typeName = sTypeName?.takeIf { it.isNotBlank() } ?: sType.canonicalName,
+                    filterType = sType,
+                    norm = sNorm
+                )
+            }
+
+            val freqParam = (b["freqParam"] as? Number)?.toInt() ?: return@mapIndexedNotNull null
+            val gainParam = (b["gainParam"] as? Number)?.toInt()
+            val qParam = (b["qParam"] as? Number)?.toInt()
+            val enableParam = (b["enableParam"] as? Number)?.toInt()
+            val usedParam = (b["usedParam"] as? Number)?.toInt()
+            val shapeParam = (b["shapeParam"] as? Number)?.toInt()
+            val freqHz = (b["freqHz"] as? Number)?.toDouble() ?: 1000.0
+            val gainDb = (b["gainDb"] as? Number)?.toDouble() ?: 0.0
+            val qOrBw = (b["qOrBw"] as? Number)?.toDouble() ?: if (qMode == EqQMode.Q) 1.0 else 1.0
+            val freqFmt = (b["freqFmt"] as? String).orEmpty()
+            val gainFmt = (b["gainFmt"] as? String).orEmpty()
+            val qFmt = (b["qFmt"] as? String).orEmpty()
+            val freqNorm = ((b["freqNorm"] as? Number)?.toFloat() ?: 0.5f).coerceIn(0f, 1f)
+            val gainNorm = ((b["gainNorm"] as? Number)?.toFloat() ?: 0.5f).coerceIn(0f, 1f)
+            val qNorm = ((b["qNorm"] as? Number)?.toFloat() ?: 0.5f).coerceIn(0f, 1f)
+
+            UniversalEqBandDetail(
+                idx = idx,
+                slot = slot,
+                isEnabled = enabled,
+                filterType = resolvedType,
+                rawTypeLabel = rawLabel.ifBlank { resolvedType.displayName },
+                shapeOptions = shapeOptions,
+                freqHz = freqHz,
+                gainDb = gainDb,
+                qOrBw = qOrBw,
+                freqParamIndex = freqParam,
+                gainParamIndex = gainParam,
+                qParamIndex = qParam,
+                enableParamIndex = enableParam,
+                usedParamIndex = usedParam,
+                shapeParamIndex = shapeParam,
+                freqFormatted = freqFmt,
+                gainFormatted = gainFmt,
+                qFormatted = qFmt,
+                freqNorm = freqNorm,
+                gainNorm = gainNorm,
+                qNorm = qNorm
+            )
+        }.sortedBy { it.idx }
+
+        return UniversalEqInfo(
+            engine = engine,
+            qMode = qMode,
+            minFreqHz = minFreqHz,
+            maxFreqHz = maxFreqHz,
+            minGainDb = minGainDb,
+            maxGainDb = maxGainDb,
+            canAddBand = canAddBand,
+            canDeleteBand = canDeleteBand,
+            maxBands = maxBands.coerceAtLeast(bands.size),
+            bands = bands
         )
     }
 
@@ -623,16 +749,22 @@ object ReaperResponseParser {
 
         val trackIdx = (root["ti"] as? Number)?.toInt() ?: return null
         val fxIdx = (root["fi"] as? Number)?.toInt() ?: return null
-        val bandIdx = (root["bi"] as? Number)?.toInt() ?: return null
+        val bandIdx = (root["bi"] as? Number)?.toInt() ?: ((root["slot"] as? Number)?.toInt()?.minus(1) ?: return null)
+        val slot = (root["slot"] as? Number)?.toInt() ?: (bandIdx + 1)
         val freqHz = (root["freqHz"] as? Number)?.toDouble() ?: return null
         val gainDb = (root["gainDb"] as? Number)?.toDouble() ?: 0.0
-        val bwOct = (root["bwOct"] as? Number)?.toDouble() ?: 1.0
+        val qOrBw = (root["qOrBw"] as? Number)?.toDouble()
+            ?: (root["bwOct"] as? Number)?.toDouble() ?: 1.0
+        val bwOct = (root["bwOct"] as? Number)?.toDouble() ?: qOrBw
         val ff = (root["ff"] as? String).orEmpty()
         val gf = (root["gf"] as? String).orEmpty()
-        val bf = (root["bf"] as? String).orEmpty()
+        val bf = (root["bf"] as? String)?.ifBlank { null } ?: (root["qf"] as? String).orEmpty()
         val ts = (root["ts"] as? Number)?.toLong() ?: 0L
         val seq = (root["seq"] as? String)?.toLongOrNull()
             ?: (root["seq"] as? Number)?.toLong() ?: 0L
+        val typeName = (root["typeName"] as? String)?.takeIf { it.isNotBlank() }
+        val rawTypeLabel = (root["rawTypeLabel"] as? String)?.takeIf { it.isNotBlank() }
+        val isEnabled = root["enabled"] as? Boolean
 
         val gainRaw = (root["gainRaw"] as? Number)?.toDouble()
             ?: com.reamix.remote.data.model.EqMath.gainDbToReaEqRawLinear(gainDb)
@@ -649,7 +781,12 @@ object ReaperResponseParser {
             bwFormatted = bf,
             timestampMs = ts,
             seqTag = seq,
-            gainRaw = gainRaw
+            gainRaw = gainRaw,
+            slot = slot,
+            qOrBw = qOrBw,
+            typeName = typeName,
+            rawTypeLabel = rawTypeLabel,
+            isEnabled = isEnabled
         )
     }
 
@@ -667,12 +804,76 @@ object ReaperResponseParser {
         val ok = (root["ok"] as? Boolean) ?: false
         val err = (root["err"] as? String).orEmpty()
         val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+        val addedFxIndex = (root["fxIdx"] as? Number)?.toInt()
+        val addedFxName = (root["name"] as? String)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { PluginNameSanitizer.sanitizePluginDisplayName(it).ifBlank { it.trim() } }
+        val addedSlot = (root["slot"] as? Number)?.toInt()
 
         return BridgeCmdResult(
             seqTag = seq,
             ok = ok,
             errorMessage = err,
-            timestampMs = ts
+            timestampMs = ts,
+            addedFxIndex = addedFxIndex,
+            addedFxName = addedFxName,
+            addedSlot = addedSlot
+        )
+    }
+
+    /**
+     * Parses single-line JSON from `EXTSTATE\tReaMix\tinstalled_fx\t<json>` (or raw JSON)
+     * exported by `LIST_INSTALLED_FX`.
+     */
+    fun parseInstalledFxPage(extStateBodyOrJson: String): InstalledFxPage? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "installed_fx")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+        val seq = (root["seq"] as? String)?.toLongOrNull()
+            ?: (root["seq"] as? Number)?.toLong() ?: 0L
+        val total = ((root["total"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
+        val catalogTotal = ((root["catalogTotal"] as? Number)?.toInt() ?: total).coerceAtLeast(total)
+        val page = ((root["page"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
+        val hasMore = (root["hasMore"] as? Boolean) ?: false
+
+        val rawFormats = root["formats"] as? List<*> ?: emptyList<Any?>()
+        val formats = rawFormats.mapNotNull { (it as? String)?.trim()?.takeIf { s -> s.isNotEmpty() } }
+
+        val rawItems = root["items"] as? List<*> ?: emptyList<Any?>()
+        val items = rawItems.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val ident = (obj["id"] as? String)?.trim().orEmpty()
+            val rawName = (obj["n"] as? String)?.trim().orEmpty()
+            if (ident.isEmpty() && rawName.isEmpty()) return@mapNotNull null
+            val rawFormat = ((obj["t"] as? String) ?: (obj["f"] as? String))?.trim().orEmpty()
+            val rawVendor = (obj["v"] as? String)?.trim().orEmpty()
+            val cleaned = PluginNameSanitizer.parsePluginMeta(
+                raw = rawName.ifEmpty { ident },
+                explicitVendor = rawVendor,
+                explicitFormat = rawFormat.ifEmpty { null }
+            )
+            val safeName = cleaned.displayName.ifEmpty { PluginNameSanitizer.sanitizePluginDisplayName(ident) }
+            if (safeName.isEmpty()) return@mapNotNull null
+            InstalledFxItem(
+                id = ident.ifEmpty { rawName },
+                name = safeName,
+                vendor = cleaned.vendor,
+                format = cleaned.format ?: rawFormat.ifEmpty { "FX" }
+            )
+        }
+
+        return InstalledFxPage(
+            seqTag = seq,
+            timestampMs = ts,
+            total = total,
+            catalogTotal = catalogTotal,
+            page = page,
+            hasMore = hasMore,
+            formats = formats,
+            items = items
         )
     }
 

@@ -64,7 +64,7 @@ from core.reaper_locator import (
 )
 
 APP_TITLE = "ReaMix PC Companion"
-APP_VERSION = "1.0.0"
+APP_VERSION = "2.1.1"
 
 
 def get_settings_path() -> Path:

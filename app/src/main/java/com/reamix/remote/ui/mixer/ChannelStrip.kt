@@ -37,6 +37,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
@@ -53,6 +57,7 @@ import com.reamix.remote.ui.components.ConsoleFader
 import com.reamix.remote.ui.components.PanControl
 import com.reamix.remote.ui.components.VuMeter
 import com.reamix.remote.ui.theme.BacklitConsoleButton
+import com.reamix.remote.ui.theme.HardwareLedDot
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.brushedAluminumSurface
 import com.reamix.remote.ui.theme.recessedGlassBezel
@@ -77,6 +82,7 @@ fun ChannelStrip(
     stripWidth: Dp = if (track.isMaster) 98.dp else 92.dp,
     inputChipLabel: String? = null,
     onInputChipClick: () -> Unit = {},
+    onAutomationClick: () -> Unit = {},
     onHeaderClick: () -> Unit,
     onFxBadgeClick: () -> Unit = onHeaderClick,
     onQuickRename: () -> Unit,
@@ -377,6 +383,69 @@ fun ChannelStrip(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+
+        // Backlit Hardware Automation Mode Button on EVERY strip (including Master Track 0)
+        Spacer(modifier = Modifier.height(3.dp))
+        val autoMode = track.automationMode
+        val autoColor = AutomationColors.forTrackMode(autoMode)
+        val autoLit = AutomationColors.isLitMode(autoMode)
+        val autoShape = RoundedCornerShape(4.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .height(20.dp)
+                .drawBehind {
+                    if (autoLit) {
+                        drawRoundRect(
+                            color = autoColor.copy(alpha = 0.22f),
+                            topLeft = Offset(-1.dp.toPx(), -1.dp.toPx()),
+                            size = Size(size.width + 2.dp.toPx(), size.height + 2.dp.toPx()),
+                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                        )
+                    }
+                }
+                .clip(autoShape)
+                .background(
+                    if (autoLit) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                autoColor.copy(alpha = 0.28f),
+                                autoColor.copy(alpha = 0.14f),
+                                Color(0xFF15181D)
+                            )
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF252930), Color(0xFF1B1E24))
+                        )
+                    }
+                )
+                .border(
+                    width = if (autoLit) 1.dp else 0.8.dp,
+                    color = if (autoLit) autoColor.copy(alpha = 0.9f) else StudioColors.Border,
+                    shape = autoShape
+                )
+                .clickable { tapWithHaptic(onAutomationClick) }
+                .padding(horizontal = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            HardwareLedDot(
+                color = autoColor,
+                isLit = autoLit,
+                size = 5.5.dp
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = autoMode.shortLabel,
+                color = if (autoLit) autoColor else StudioColors.TextSecondary,
+                fontSize = 8.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
         }
 
         // Recessed Hardware Input Patch Chip on non-Master tracks (glows crimson when Record Armed)

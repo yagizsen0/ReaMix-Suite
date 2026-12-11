@@ -88,16 +88,16 @@ def main() -> int:
     win.username_edit.setText("")
     win.password_edit.setText("")
     win.setup_feedback_lbl.setText(
-        "Configuration applied successfully (WebRC enabled on port 8080; ReaMix Bridge v2.6 auto-start configured). "
-        "Backup saved to 20261210_004512."
+        "Configuration applied successfully (WebRC enabled on port 8080; ReaMix Bridge v2.8 auto-start configured). "
+        "Backup saved to 20261212_003500."
     )
-    win.footer_status.setText("REAPER WebRC Online on :8080  •  ReaMix Bridge v2.6 Active  •  USB Tunnel Ready")
+    win.footer_status.setText("REAPER WebRC Online on :8080  •  ReaMix Bridge v2.8 Active  •  USB Tunnel Ready")
 
     # Apply live green/cyan status pills (with REAPER guard banner hidden)
     demo_health = ReaperHealthStatus(
         webrc_online=True,
         bridge_online=True,
-        bridge_version="2.6",
+        bridge_version="2.8",
         bpm=124.0,
         port=8080,
     )

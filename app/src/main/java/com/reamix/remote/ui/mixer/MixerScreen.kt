@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -51,6 +49,7 @@ import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.WalnutWoodSideCheek
 import com.reamix.remote.ui.theme.brushedAluminumSurface
+import com.reamix.remote.ui.theme.consoleEdgePadding
 import com.reamix.remote.ui.timeline.TimelineScreen
 import com.reamix.remote.viewmodel.MixerUiState
 import com.reamix.remote.viewmodel.MixerViewModel
@@ -79,8 +78,7 @@ fun MixerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(StudioColors.Background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .consoleEdgePadding(includeIme = true)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             TransportBar(
@@ -92,6 +90,7 @@ fun MixerScreen(
                 timeDisplayMode = settings.timeDisplayMode,
                 bpmBadgeText = uiState.formattedBpmBadge,
                 isBridgeOnline = uiState.bridgeState.isOnline,
+                globalAutomationOverride = uiState.bridgeState.globalAutomationOverride,
                 markerRegionCount = uiState.markers.size + uiState.regions.size,
                 isMasterPinned = settings.pinMasterFader,
                 isSearchVisible = uiState.isSearchVisible,
@@ -104,6 +103,7 @@ fun MixerScreen(
                 onNextMarker = viewModel::nextMarker,
                 onOpenMarkersSheet = viewModel::openMarkersSheet,
                 onOpenTempoSheet = viewModel::openTempoSheet,
+                onOpenGlobalAutomation = viewModel::openGlobalAutomationSheet,
                 onAddTrackClick = viewModel::openAddTrackDialog,
                 onGoToStart = viewModel::goToStart,
                 onPlay = viewModel::play,
@@ -224,6 +224,7 @@ fun MixerScreen(
                                         hapticEnabled = settings.hapticFeedback,
                                         inputChipLabel = trackInputLabel,
                                         onInputChipClick = { viewModel.openTrackInputPicker(track.index) },
+                                        onAutomationClick = { viewModel.openTrackAutomationPicker(track.index) },
                                         onHeaderClick = { viewModel.openChannelDetail(track.index) },
                                         onFxBadgeClick = { viewModel.openTrackFxQuick(track.index) },
                                         onQuickRename = { viewModel.openQuickRename(track) },
@@ -288,6 +289,7 @@ fun MixerScreen(
                                     track = masterTrack,
                                     showDbScale = settings.showDbScale,
                                     hapticEnabled = settings.hapticFeedback,
+                                    onAutomationClick = { viewModel.openTrackAutomationPicker(masterTrack.index) },
                                     onHeaderClick = { viewModel.openChannelDetail(masterTrack.index) },
                                     onFxBadgeClick = { viewModel.openTrackFxQuick(masterTrack.index) },
                                     onQuickRename = { viewModel.openQuickRename(masterTrack) },
@@ -320,9 +322,61 @@ fun MixerScreen(
             }
         }
 
+        // Actionable "Added <Plugin>" Snackbar banner with one-tap "Open" button
+        val addedBanner = uiState.addedFxBanner
+        AnimatedVisibility(
+            visible = addedBanner != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp, start = 16.dp, end = 16.dp)
+        ) {
+            if (addedBanner != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(StudioColors.ElevatedSurface)
+                        .border(1.dp, StudioColors.PlayActive.copy(alpha = 0.8f), RoundedCornerShape(8.dp))
+                        .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Added ${addedBanner.pluginName}",
+                        color = StudioColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (addedBanner.fxIndex != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(StudioColors.SelectedAccent.copy(alpha = 0.22f))
+                                .border(1.dp, StudioColors.SelectedAccent, RoundedCornerShape(5.dp))
+                                .clickable {
+                                    viewModel.consumeAddedFxBanner()
+                                    viewModel.openPluginEditor(addedBanner.trackIndex, addedBanner.fxIndex)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Open",
+                                color = StudioColors.SelectedAccent,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Transient status toast overlay
         AnimatedVisibility(
-            visible = uiState.statusToastMessage != null,
+            visible = uiState.statusToastMessage != null && uiState.addedFxBanner == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -369,6 +423,7 @@ fun MixerScreen(
             onOpenBridgeSetup = viewModel::openBridgeSetupDialog,
             onOpenInputPicker = { viewModel.openTrackInputPicker(detailTrack.index) },
             onSetRecMonitor = { mode -> viewModel.setTrackRecMonitor(detailTrack.index, mode) },
+            onSelectAutomationMode = { mode -> viewModel.setTrackAutomationMode(detailTrack.index, mode) },
             onToggleSelect = { viewModel.toggleTrackSelect(detailTrack.index) },
             onRenameTrack = { newName -> viewModel.renameTrack(detailTrack.index, newName) },
             onSelectHexColor = { hex -> viewModel.setTrackColorHex(detailTrack.index, hex) },
@@ -472,24 +527,67 @@ fun MixerScreen(
         )
     }
 
-    // --- Add Plugin Dialog ---
+    // --- Automatic Installed Plugin Browser (v2.7) ---
     uiState.quickAddFxTrackIndex?.let { trackIdx ->
         val trackLabel = uiState.tracks.firstOrNull { it.index == trackIdx }?.let {
             if (it.isMaster) "MASTER" else "#${it.index} ${it.name}"
         } ?: "Track #$trackIdx"
 
-        AddPluginDialog(
+        InstalledPluginBrowserSheet(
             trackName = trackLabel,
+            bridgeState = uiState.bridgeState,
+            installedFxPage = uiState.installedFxPage,
+            installedFxItems = uiState.installedFxItems,
+            searchQuery = uiState.installedFxSearchQuery,
+            selectedFormatFilter = uiState.installedFxFormatFilter,
+            isLoading = uiState.isLoadingInstalledFx,
+            errorMessage = uiState.installedFxError,
             favoritePlugins = uiState.favoritePlugins,
-            isBridgeOnline = uiState.bridgeState.isOnline,
+            recentPlugins = uiState.recentPlugins,
+            hapticEnabled = settings.hapticFeedback,
             onDismiss = viewModel::closeAddPluginDialog,
-            onAddPlugin = { pluginName -> viewModel.addPluginToTrack(trackIdx, pluginName) },
-            onAddFavorite = viewModel::addFavoritePlugin,
-            onRemoveFavorite = viewModel::removeFavoritePlugin,
+            onSearchQueryChange = viewModel::updateInstalledFxSearch,
+            onSelectFormatFilter = viewModel::selectInstalledFxFormat,
+            onRefreshCatalog = { viewModel.refreshInstalledFxCatalog(forceRefresh = true) },
+            onLoadMore = viewModel::loadMoreInstalledFx,
+            onSelectPlugin = { ident, displayName, format, vendor ->
+                viewModel.addPluginToTrack(
+                    trackIndex = trackIdx,
+                    pluginName = ident,
+                    displayName = displayName,
+                    format = format,
+                    vendor = vendor
+                )
+            },
+            onToggleFavorite = viewModel::toggleFavoritePlugin,
             onOpenBridgeGuide = {
                 viewModel.closeAddPluginDialog()
                 viewModel.openBridgeSetupDialog()
             }
+        )
+    }
+
+    // --- Track Automation Mode Picker Dialog ---
+    uiState.automationPickerTrackIndex?.let { autoTrackIdx ->
+        val targetTrack = uiState.tracks.firstOrNull { it.index == autoTrackIdx }
+        if (targetTrack != null) {
+            TrackAutomationPickerDialog(
+                track = targetTrack,
+                hapticEnabled = settings.hapticFeedback,
+                onDismiss = viewModel::closeTrackAutomationPicker,
+                onSelectMode = { mode -> viewModel.setTrackAutomationMode(autoTrackIdx, mode) }
+            )
+        }
+    }
+
+    // --- Global Automation Override Picker Dialog ---
+    if (uiState.isGlobalAutomationSheetOpen) {
+        GlobalAutomationOverrideDialog(
+            currentOverride = uiState.bridgeState.globalAutomationOverride,
+            isBridgeOnline = uiState.bridgeState.isOnline,
+            hapticEnabled = settings.hapticFeedback,
+            onDismiss = viewModel::closeGlobalAutomationSheet,
+            onSelectOverride = viewModel::setGlobalAutomationOverride
         )
     }
 
@@ -525,6 +623,14 @@ fun MixerScreen(
             onAddReaEqBand = viewModel::addReaEqBand,
             onDeleteReaEqBand = viewModel::deleteReaEqBand,
             onResetReaEqBand = viewModel::resetReaEqBand,
+            onUniversalEqBandDragStart = viewModel::onUniversalEqBandDragStart,
+            onUniversalEqBandChange = viewModel::onUniversalEqBandChange,
+            onUniversalEqBandDragEnd = viewModel::onUniversalEqBandDragEnd,
+            onToggleUniversalEqBandEnabled = viewModel::toggleUniversalEqBandEnabled,
+            onSetUniversalEqBandShape = viewModel::setUniversalEqBandShape,
+            onAddUniversalEqBand = { freqHz, filterType -> viewModel.addUniversalEqBand(freqHz, filterType) },
+            onDeleteUniversalEqBand = viewModel::deleteUniversalEqBand,
+            onResetUniversalEqBand = viewModel::resetUniversalEqBand,
             onSetNamedConfigParm = viewModel::setFxNamedConfigParm,
             onLoadMoreParams = viewModel::loadMoreFxParameters,
             onTogglePinParam = { paramIdx -> viewModel.togglePinnedFxParam(fxInfo.name, paramIdx) }

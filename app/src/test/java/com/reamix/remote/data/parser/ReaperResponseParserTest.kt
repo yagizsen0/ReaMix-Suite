@@ -218,20 +218,22 @@ class ReaperResponseParserTest {
         assertEquals(4, bridgeState.timeSigDen)
         assertEquals(987654L, bridgeState.heartbeat)
 
-        // v2.6 JSON state format passes minimum version check
-        val jsonStateV26 = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.6","bpm":120.00,"ts_num":4,"ts_den":4,"hb":555000}"""
-        val v26State = ReaperResponseParser.parseBridgeState(jsonStateV26)
-        assertTrue(v26State.isOnline)
-        assertEquals("2.6", v26State.version)
-        assertFalse(v26State.isOutdated)
-        assertEquals(120.0, v26State.bpm!!, 0.001)
+        // v2.8 JSON state format passes minimum version check
+        val jsonStateV28 = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.8","bpm":120.00,"ts_num":4,"ts_den":4,"gao":-1,"am":[0,1,2],"tc":["","#FF0000","#00FF00"],"hb":555000}"""
+        val v28State = ReaperResponseParser.parseBridgeState(jsonStateV28)
+        assertTrue(v28State.isOnline)
+        assertEquals("2.8", v28State.version)
+        assertFalse(v28State.isOutdated)
+        assertEquals(120.0, v28State.bpm!!, 0.001)
+        assertEquals(3, v28State.trackAutomationModes.size)
+        assertEquals(3, v28State.trackColors.size)
 
-        // Older v2.5 JSON state triggers outdated warning
-        val jsonStateV25 = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.5","bpm":120.00,"ts_num":4,"ts_den":4,"hb":555001}"""
-        val v25State = ReaperResponseParser.parseBridgeState(jsonStateV25)
-        assertTrue(v25State.isOnline)
-        assertEquals("2.5", v25State.version)
-        assertTrue(v25State.isOutdated)
+        // Older v2.7 JSON state triggers outdated warning
+        val jsonStateV27 = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.7","bpm":120.00,"ts_num":4,"ts_den":4,"hb":555001}"""
+        val v27State = ReaperResponseParser.parseBridgeState(jsonStateV27)
+        assertTrue(v27State.isOnline)
+        assertEquals("2.7", v27State.version)
+        assertTrue(v27State.isOutdated)
 
         val offlineBody = "EXTSTATE\tReaMix\tstate\tstatus=offline"
         assertFalse(ReaperResponseParser.parseBridgeState(offlineBody).isOnline)

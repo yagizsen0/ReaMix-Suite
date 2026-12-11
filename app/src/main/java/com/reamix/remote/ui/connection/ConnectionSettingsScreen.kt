@@ -21,10 +21,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -96,6 +94,7 @@ import com.reamix.remote.data.model.ConnectionTestResult
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.brushedAluminumSurface
+import com.reamix.remote.ui.theme.consoleEdgePadding
 import com.reamix.remote.viewmodel.MixerUiState
 import com.reamix.remote.viewmodel.MixerViewModel
 import java.util.UUID
@@ -157,8 +156,7 @@ fun ConnectionSettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(StudioColors.Background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .consoleEdgePadding(includeIme = true)
     ) {
         // Top Brushed-Aluminum Rack Header Bar
         Row(
@@ -285,6 +283,7 @@ fun ConnectionSettingsScreen(
                         ConsolePreferencesCard(
                             settings = uiState.settings,
                             onKeepScreenOnChange = viewModel::updateKeepScreenOn,
+                            onFullscreenImmersiveChange = viewModel::updateFullscreenImmersive,
                             onPollingIntervalChange = viewModel::updatePollingIntervalMs,
                             onPinMasterChange = viewModel::updatePinMasterFader,
                             onShowDbScaleChange = viewModel::updateShowDbScale,
@@ -359,6 +358,7 @@ fun ConnectionSettingsScreen(
                 ConsolePreferencesCard(
                     settings = uiState.settings,
                     onKeepScreenOnChange = viewModel::updateKeepScreenOn,
+                    onFullscreenImmersiveChange = viewModel::updateFullscreenImmersive,
                     onPollingIntervalChange = viewModel::updatePollingIntervalMs,
                     onPinMasterChange = viewModel::updatePinMasterFader,
                     onShowDbScaleChange = viewModel::updateShowDbScale,
@@ -1157,6 +1157,7 @@ private fun SavedProfilesCard(
 private fun ConsolePreferencesCard(
     settings: AppSettings,
     onKeepScreenOnChange: (Boolean) -> Unit,
+    onFullscreenImmersiveChange: (Boolean) -> Unit,
     onPollingIntervalChange: (Long) -> Unit,
     onPinMasterChange: (Boolean) -> Unit,
     onShowDbScaleChange: (Boolean) -> Unit,
@@ -1231,6 +1232,13 @@ private fun ConsolePreferencesCard(
             subtitle = "Prevent device display from dimming during mixing sessions.",
             checked = settings.keepScreenOn,
             onCheckedChange = onKeepScreenOnChange
+        )
+
+        SettingsSwitchRow(
+            title = "Fullscreen Immersive Mode",
+            subtitle = "Hide Android status & navigation bars for maximum console workspace (swipe edges to reveal temporarily).",
+            checked = settings.fullscreenImmersive,
+            onCheckedChange = onFullscreenImmersiveChange
         )
 
         SettingsSwitchRow(
@@ -1406,7 +1414,7 @@ private fun ReaperSetupGuideCard(
                 }
 
                 Text(
-                    text = "Unlocks track renaming, exact RGB colors, Arrangement Timeline clips & loop handles, calibrated ReaEQ with Add/Delete Band, live Plugin (FX) parameter editing, and exact live BPM over the same WebRC port. Note: If upgrading, replace and restart ReaMix_Bridge.lua (v3.0) in REAPER.",
+                    text = "Unlocks Universal Parametric EQ (ReaEQ + Pro-Q 4/3, Kirchhoff, Nova), Automatic Installed Plugin Browser, Track & Global Automation Modes, Audio/MIDI Track Input Selection, Arrangement Timeline, track renaming, exact OS-independent RGB track colors, and exact live BPM over the same WebRC port. Note: If upgrading, replace and restart ReaMix_Bridge.lua (v2.8) in REAPER.",
                     color = StudioColors.TextSecondary,
                     fontSize = 11.5.sp
                 )

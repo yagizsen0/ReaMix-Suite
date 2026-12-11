@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.AudioMath
 import com.reamix.remote.data.model.ReaperMarker
 import com.reamix.remote.data.model.ReaperRegion
+import com.reamix.remote.ui.theme.ImmersiveWindowEffect
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.brushedAluminumSurface
@@ -86,6 +87,7 @@ fun MarkersRegionsSheet(
         contentColor = StudioColors.TextPrimary,
         dragHandle = null
     ) {
+        ImmersiveWindowEffect()
         Column(
             modifier = Modifier
                 .fillMaxWidth()

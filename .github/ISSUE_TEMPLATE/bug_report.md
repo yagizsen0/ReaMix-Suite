@@ -15,7 +15,7 @@ A clear and concise description of what happened vs. what you expected to happen
 - **Operating System (PC):** (e.g., `Windows 11 24H2`, `macOS 15`, `Ubuntu 24.04`)
 - **Android Version & Device:** (e.g., `Android 15 — Galaxy S24 Ultra`)
 - **ReaMix App / Companion Version:** (e.g., `v1.0.0`)
-- **ReaMix_Bridge.lua Version:** (e.g., `v2.6` or `Not running / Basic WebRC mode`)
+- **ReaMix_Bridge.lua Version:** (e.g., `v2.7` or `Not running / Basic WebRC mode`)
 - **Connection Mode:** `[ ] Wi-Fi LAN  [ ] USB (ADB Reverse)  [ ] USB Tethering`
 
 ## Steps to Reproduce

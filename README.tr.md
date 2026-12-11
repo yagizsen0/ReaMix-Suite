@@ -12,7 +12,7 @@
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Remote.apk)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe)
 [![Lisans: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
-[![REAPER WebRC + Lua Bridge](https://img.shields.io/badge/REAPER-WebRC%20%2B%20Lua%20Bridge%20v2.6-FFB300?style=flat-square)](reaper_script/ReaMix_Bridge.lua)
+[![REAPER WebRC + Lua Bridge](https://img.shields.io/badge/REAPER-WebRC%20%2B%20Lua%20Bridge%20v2.8-FFB300?style=flat-square)](reaper_script/ReaMix_Bridge.lua)
 
 <br />
 
@@ -88,11 +88,11 @@ En güncel derlenmiş sürümleri doğrudan GitHub Releases üzerinden tek tıkl
 
 ## Öne Çıkan Özellikler
 
-- **Çoklu Dokunmatik Stüdyo Mikseri & Canlı VU Metreler:** Aynı anda birden fazla parmakla bağımsız fader kontrolü, logaritmik REAPER fader eğrisi, titreşimsiz optimistik sürükleme kilidi, clip LED'li 60 fps peak-hold VU metreler, Pan kontrolleri, Mute/Solo/Rec Arm tuşları, Send yönetimi ve sağa sabitlenebilir Master kanalı.
-- **Kalibreli Canlı ReaEQ & Evrensel Plugin Editörü:** Masaüstü REAPER ile birebir kalibreli `20 Hz – 24 kHz` logaritmik frekans tepki eğrisi, rezonanssız monotonik RBJ Low/High Shelf filtreleri, renkli sürüklenebilir band düğümleri, doğrudan `vst_chunk` ile **+ Band Ekle** / **Band Sil**, preset geçişi, Wet/Dry kontrolü ve tüm VST/VST3/CLAP/AU/JSFX eklentileri için arama/sabitleme destekli evrensel parametre ekranı.
+- **Tam Ekran Analog Stüdyo Mikseri, LED VU Metreler & Birebir Renk Senkronu:** Gerçek tam ekran (**Fullscreen Immersive Mode**) desteğiyle fırçalanmış metal gövdeli 3D faderlar, döner Pan potansiyometreleri, 20 segment LED VU metreler, Mute/Solo/Rec Arm tuşları, PC ↔ Uygulama arası işletim sisteminden bağımsız birebir **Kanal Rengi Senkronizasyonu** ve canlı **Rastgele Renk**, ışıklı **Kanal ve Global Otomasyon Modu** kontrolleri (`Trim/Read`, `Read`, `Touch`, `Write`, `Latch`, `Latch Preview`, `Global Override`), Send yönetimi ve sağa sabitlenebilir Master kanalı.
+- **Evrensel Parametrik EQ & Temiz İsimli Kurulu Eklenti Tarayıcısı:** Hem **ReaEQ** (doğrudan `vst_chunk` ile Band Ekle/Sil) hem de üçüncü parti parametrik EQ eklentileri (**FabFilter Pro-Q 4/3**, **Kirchhoff-EQ**, **TDR Nova**, **Waves F6** vb.) için otomatik Q/oktav algılama, dinamik filtre şekilleri ve `±12`/`±18`/`±30 dB` ölçekli CRT frekans grafiği — ayrıca bilgisayarınızdaki tüm VST3, VST, CLAP, AU ve JSFX eklentilerini dosya yolu göstermeden temiz isimleriyle tarayan arama/filtreleme/favoriler destekli **Otomatik Plugin Tarayıcısı**.
 - **Etkileşimli Timeline, Marker/Region & Tempo Kontrolü:** Medya klipleriyle proje zaman çizelgesi, dokunmatik playhead tarama, tıklanabilir Marker ve Region listesi, sürüklenebilir loop noktaları, gerçek zamanlı `MM:SS.mmm` (`HH:MM:SS.mmm` ≥ 1 saat) + `Bars.Beats` göstergesi ve **TAP TEMPO** destekli BPM kontrol paneli.
 - **Ses (Mono/Stereo) ve MIDI Kanal Giriş Seçimi:** Kanal şeritlerinde tek dokunuşla açılan giriş çipleri, Track Inspector üzerinde Recording Input + Record Monitor (`Off` / `On` / `Auto`) seçimi ve donanım Audio Mono, Audio Stereo (opsiyonel örtüşen çiftlerle), **All MIDI Inputs**, **Virtual MIDI Keyboard**, fiziksel MIDI cihazları ve `1–16` / `All` MIDI kanal desteği.
-- **Tek Tık Windows PC Companion (`ReaMix PC Companion`):** Standart (`%APPDATA%\REAPER`) veya Portable REAPER kurulumlarını otomatik bulur, REAPER açıkken `reaper.ini` yazımını engelleyen güvenlik koruması sunar, değişiklik öncesi `ReaMix_Backups\` içine zaman damgalı yedek alır, `reaper.ini` dosyasını satır bazında bozmadan günceller, SWS gerektirmeden `Scripts\__startup.lua` ile `ReaMix_Bridge.lua` (v2.6) otomatik başlatmayı kurar, isteğe bağlı Windows Güvenlik Duvarı kuralı ekler ve tek tıkla **Uninstall / Revert** geri alma özelliği sunar.
+- **Tek Tık Windows PC Companion (`ReaMix PC Companion`):** Standart (`%APPDATA%\REAPER`) veya Portable REAPER kurulumlarını otomatik bulur, REAPER açıkken `reaper.ini` yazımını engelleyen güvenlik koruması sunar, değişiklik öncesi `ReaMix_Backups\` içine zaman damgalı yedek alır, `reaper.ini` dosyasını satır bazında bozmadan günceller, SWS gerektirmeden `Scripts\__startup.lua` ile `ReaMix_Bridge.lua` (v2.8) otomatik başlatmayı kurar, isteğe bağlı Windows Güvenlik Duvarı kuralı ekler ve tek tıkla **Uninstall / Revert** geri alma özelliği sunar.
 - **1 Saniyede QR Kodla Bağlantı:** CameraX + cihaz içi Google ML Kit barkod tarama (`reamix://connect?...`) ile IP adresi, port ve isteğe bağlı kullanıcı bilgilerini tek taramada otomatik doldurur.
 - **Opsiyonel USB Ultra Düşük Gecikme Modu (~2–5 ms RTT):** PC Companion içinde tek tıkla Google Platform-Tools ADB kurucusu ve arka planda çalışan otomatik USB ters tünel servisi (`adb reverse tcp:8080 tcp:8080`), ayrıca USB Tethering otomatik tarama ve bağlantı koparsa Wi-Fi'ye otomatik geçiş desteği.
 - **Tamamen Yerel ve Gizlilik Odaklı:** Tüm iletişim yalnızca kendi yerel Wi-Fi ağınızda veya USB bağlantısında kalır; reklam, izleme (analytics) veya harici sunucu bulunmaz ve QR kamera taraması tamamen cihaz üzerinde gerçekleşir.
@@ -102,7 +102,7 @@ En güncel derlenmiş sürümleri doğrudan GitHub Releases üzerinden tek tıkl
 ## 3 Adımda Başla
 
 1. **REAPER’ı Tek Tıkla Hazırlayın (Windows):**
-   [`ReaMix_Companion.exe`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe) uygulamasını indirip çalıştırın. REAPER kapalıyken **Apply Configuration to REAPER** butonuna basın, ardından **Launch REAPER** ile REAPER'ı açın (üst çubukta yeşil **WebRC** ve **Bridge v2.6** bildirimlerini görün).
+   [`ReaMix_Companion.exe`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe) uygulamasını indirip çalıştırın. REAPER kapalıyken **Apply Configuration to REAPER** butonuna basın, ardından **Launch REAPER** ile REAPER'ı açın (üst çubukta yeşil **WebRC** ve **Bridge v2.8** bildirimlerini görün).
 2. **Android Uygulamasını Kurun:**
    [`ReaMix_Remote.apk`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Remote.apk) dosyasını Android 8.0+ telefon veya tabletinize indirip kurun.
 3. **QR Kod Okutun veya USB Kablosunu Takın:**
@@ -123,7 +123,7 @@ ReaMix-Suite/
 │   ├── ui/                  # Stüdyo karanlık arayüz ve Windows Sistem Tepsisi
 │   ├── packaging/           # PyInstaller build_exe.bat & Inno Setup ReaMix_Setup.iss
 │   └── tests/               # Python birim testleri
-├── reaper_script/           # ReaMix_Bridge.lua (v2.6 tek-örnek korumalı REAPER köprü betiği)
+├── reaper_script/           # ReaMix_Bridge.lua (v2.8 tek-örnek korumalı REAPER köprü betiği)
 ├── branding/                # Ana SVG logo, ikon üretim hattı ve ekran görüntüsü betikleri
 ├── docs/                    # GitHub görselleri (docs/images/) ve sürüm notu şablonları
 ├── scripts/                 # Keystore oluşturma ve GitHub Release paketleme betikleri

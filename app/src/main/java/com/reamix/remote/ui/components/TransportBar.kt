@@ -62,9 +62,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.ConnectionStatus
+import com.reamix.remote.data.model.GlobalAutomationOverride
 import com.reamix.remote.data.model.PlayState
 import com.reamix.remote.data.model.TimeDisplayMode
 import com.reamix.remote.data.model.TransportState
+import com.reamix.remote.ui.mixer.AutomationColors
 import com.reamix.remote.ui.theme.HardwareLedDot
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
@@ -88,6 +90,7 @@ fun TransportBar(
     timeDisplayMode: TimeDisplayMode,
     bpmBadgeText: String,
     isBridgeOnline: Boolean,
+    globalAutomationOverride: GlobalAutomationOverride = GlobalAutomationOverride.OFF,
     markerRegionCount: Int,
     isMasterPinned: Boolean,
     isSearchVisible: Boolean,
@@ -100,6 +103,7 @@ fun TransportBar(
     onNextMarker: () -> Unit,
     onOpenMarkersSheet: () -> Unit,
     onOpenTempoSheet: () -> Unit,
+    onOpenGlobalAutomation: () -> Unit = {},
     onAddTrackClick: () -> Unit,
     onGoToStart: () -> Unit,
     onPlay: () -> Unit,
@@ -210,10 +214,12 @@ fun TransportBar(
                     MeterBridgeDivider()
 
                     UtilityButtonsRow(
+                        globalAutomationOverride = globalAutomationOverride,
                         markerRegionCount = markerRegionCount,
                         isMasterPinned = isMasterPinned,
                         isSearchVisible = isSearchVisible,
                         compact = true,
+                        onOpenGlobalAutomation = { hapticClick(onOpenGlobalAutomation) },
                         onOpenMarkersSheet = { hapticClick(onOpenMarkersSheet) },
                         onAddTrackClick = { hapticClick(onAddTrackClick) },
                         onUndo = { hapticClick(onUndo) },
@@ -277,10 +283,12 @@ fun TransportBar(
                     MeterBridgeDivider()
 
                     UtilityButtonsRow(
+                        globalAutomationOverride = globalAutomationOverride,
                         markerRegionCount = markerRegionCount,
                         isMasterPinned = isMasterPinned,
                         isSearchVisible = isSearchVisible,
                         compact = false,
+                        onOpenGlobalAutomation = { hapticClick(onOpenGlobalAutomation) },
                         onOpenMarkersSheet = { hapticClick(onOpenMarkersSheet) },
                         onAddTrackClick = { hapticClick(onAddTrackClick) },
                         onUndo = { hapticClick(onUndo) },
@@ -730,10 +738,12 @@ private fun TransportButtonsRow(
 
 @Composable
 private fun UtilityButtonsRow(
+    globalAutomationOverride: GlobalAutomationOverride,
     markerRegionCount: Int,
     isMasterPinned: Boolean,
     isSearchVisible: Boolean,
     compact: Boolean,
+    onOpenGlobalAutomation: () -> Unit,
     onOpenMarkersSheet: () -> Unit,
     onAddTrackClick: () -> Unit,
     onUndo: () -> Unit,
@@ -743,11 +753,72 @@ private fun UtilityButtonsRow(
 ) {
     val spacing = if (compact) 3.dp else 5.dp
     val btnSize = if (compact) 32.dp else 36.dp
+    val isGlobalAutoActive = globalAutomationOverride.isOverrideActive
+    val globalAutoColor = AutomationColors.forGlobalOverride(globalAutomationOverride)
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(spacing)
     ) {
+        // Global Automation Override status hardware key
+        Box(
+            modifier = Modifier
+                .height(btnSize)
+                .drawBehind {
+                    if (isGlobalAutoActive) {
+                        drawRoundRect(
+                            color = globalAutoColor.copy(alpha = 0.24f),
+                            topLeft = Offset(-1.5.dp.toPx(), -1.5.dp.toPx()),
+                            size = Size(size.width + 3.dp.toPx(), size.height + 3.dp.toPx()),
+                            cornerRadius = CornerRadius(6.5.dp.toPx(), 6.5.dp.toPx())
+                        )
+                    }
+                }
+                .clip(RoundedCornerShape(5.dp))
+                .background(
+                    if (isGlobalAutoActive) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                globalAutoColor.copy(alpha = 0.30f),
+                                globalAutoColor.copy(alpha = 0.16f),
+                                Color(0xFF171A1F)
+                            )
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF2D3138), Color(0xFF202329), Color(0xFF17191E))
+                        )
+                    }
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (isGlobalAutoActive) globalAutoColor else StudioColors.SurfaceHighlight,
+                    shape = RoundedCornerShape(5.dp)
+                )
+                .clickable(onClick = onOpenGlobalAutomation)
+                .padding(horizontal = 7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                HardwareLedDot(
+                    color = globalAutoColor,
+                    isLit = isGlobalAutoActive,
+                    size = 6.dp
+                )
+                Text(
+                    text = if (isGlobalAutoActive) "AUTO:${globalAutomationOverride.shortLabel}" else "AUTO",
+                    color = if (isGlobalAutoActive) globalAutoColor else StudioColors.TextPrimary,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+        }
+
         // Markers & Regions rack key
         Box(
             modifier = Modifier

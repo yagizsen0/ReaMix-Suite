@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.BridgeState
 import com.reamix.remote.data.network.ReaperApiClient
+import com.reamix.remote.ui.theme.ImmersiveWindowEffect
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.brushedAluminumSurface
@@ -105,6 +106,7 @@ fun TempoControlSheet(
         contentColor = StudioColors.TextPrimary,
         dragHandle = null
     ) {
+        ImmersiveWindowEffect()
         Column(
             modifier = Modifier
                 .fillMaxWidth()

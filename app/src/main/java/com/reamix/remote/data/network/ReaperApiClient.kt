@@ -8,6 +8,7 @@ import com.reamix.remote.data.model.ConnectionTestResult
 import com.reamix.remote.data.model.FxParamAck
 import com.reamix.remote.data.model.FxPluginInfo
 import com.reamix.remote.data.model.InputsSnapshot
+import com.reamix.remote.data.model.InstalledFxPage
 import com.reamix.remote.data.model.MarkersRegionsSnapshot
 import com.reamix.remote.data.model.ReaEqBandAck
 import com.reamix.remote.data.model.ReaperPollSnapshot
@@ -177,6 +178,19 @@ class ReaperApiClient(
     suspend fun toggleTrackFxChainBypass(profile: ConnectionProfile, trackIndex: Int): Result<String> =
         executeCommand(profile, "SET/TRACK/$trackIndex/FX/-1")
 
+    /**
+     * Native WebRC fallback for setting Track Automation Mode (`0..5`) when Bridge is offline.
+     */
+    suspend fun setTrackAutomationModeNative(
+        profile: ConnectionProfile,
+        trackIndex: Int,
+        mode: Int
+    ): Result<String> =
+        executeCommand(
+            profile,
+            "SET/TRACK/$trackIndex/I_AUTOMODE/${mode.coerceIn(0, 5)};SET/UNDO/Set%20Automation%20Mode"
+        )
+
     // --- Native Track Management (Works Without Bridge) ---
 
     suspend fun getTrackCount(profile: ConnectionProfile): Result<Int?> =
@@ -247,6 +261,11 @@ class ReaperApiClient(
     suspend fun getBridgeInputsData(profile: ConnectionProfile): Result<InputsSnapshot?> =
         executeCommand(profile, "GET/EXTSTATE/ReaMix/inputs_data").map { body ->
             ReaperResponseParser.parseInputsData(body)
+        }
+
+    suspend fun getBridgeInstalledFx(profile: ConnectionProfile): Result<InstalledFxPage?> =
+        executeCommand(profile, "GET/EXTSTATE/ReaMix/installed_fx").map { body ->
+            ReaperResponseParser.parseInstalledFxPage(body)
         }
 
     // --- Native Loop Selection Fallbacks ---

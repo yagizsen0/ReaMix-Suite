@@ -15,10 +15,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -73,9 +71,11 @@ import com.reamix.remote.data.model.BridgeState
 import com.reamix.remote.data.model.InputsSnapshot
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.data.model.TrackInput
+import com.reamix.remote.ui.theme.ImmersiveWindowEffect
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.brushedAluminumSurface
+import com.reamix.remote.ui.theme.consoleEdgePadding
 
 private enum class InputPickerTab(val label: String) {
     MONO("Mono"),
@@ -153,15 +153,16 @@ fun TrackInputPickerSheet(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = true,
             dismissOnClickOutside = true
         )
     ) {
+        ImmersiveWindowEffect()
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .consoleEdgePadding(includeIme = true)
                 .padding(horizontal = if (isLandscape) 40.dp else 12.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -273,7 +274,7 @@ fun TrackInputPickerSheet(
                                     text = if (!bridgeState.isOnline) {
                                         "ReaMix_Bridge.lua is offline. Tap to open Setup Guide."
                                     } else {
-                                        "Outdated ReaMix_Bridge.lua detected in REAPER. Replace with v2.6 and restart REAPER."
+                                        "Outdated ReaMix_Bridge.lua detected in REAPER. Replace with v2.8 and restart REAPER."
                                     },
                                     color = StudioColors.SoloActive,
                                     fontSize = 11.sp,

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -78,6 +79,8 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.reamix.remote.data.parser.ReaMixQrConnectConfig
 import com.reamix.remote.data.parser.ReaMixQrUriParser
+import com.reamix.remote.ui.theme.ImmersiveWindowEffect
+import com.reamix.remote.ui.theme.LocalImmersiveMode
 import com.reamix.remote.ui.theme.StudioColors
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -139,10 +142,13 @@ fun QrScannerOverlay(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = true,
             dismissOnClickOutside = false
         )
     ) {
+        ImmersiveWindowEffect()
+        val isImmersive = LocalImmersiveMode.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -301,7 +307,7 @@ fun QrScannerOverlay(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .statusBarsPadding()
+                    .then(if (isImmersive) Modifier.displayCutoutPadding() else Modifier.statusBarsPadding())
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -375,7 +381,7 @@ fun QrScannerOverlay(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .then(if (isImmersive) Modifier else Modifier.navigationBarsPadding())
                     .padding(horizontal = 24.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.EqMath
+import com.reamix.remote.data.model.EqQMode
 import com.reamix.remote.data.model.MappedEqBand
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.recessedGlassBezel
@@ -174,12 +175,13 @@ fun EqGraphCanvas(
                                     val (rawF, rawG) = offsetToFreqGain(change.position, latestMaxGain)
                                     val nextFreq = rawF.coerceIn(EqMath.MIN_FREQ_HZ, EqMath.MAX_FREQ_HZ)
                                     val nextGain = if (supportsGain) {
+                                        val minGainLimit = hitBand.gainMinDb.coerceAtLeast(-latestMaxGain)
                                         val maxGainLimit = if (hitBand.isReaEq) {
                                             hitBand.gainMaxDb.coerceAtLeast(12.0).coerceAtMost(latestMaxGain)
                                         } else {
-                                            latestMaxGain
+                                            hitBand.gainMaxDb.coerceAtMost(latestMaxGain)
                                         }
-                                        val clampedG = rawG.coerceIn(-latestMaxGain, maxGainLimit)
+                                        val clampedG = rawG.coerceIn(minGainLimit, maxGainLimit)
                                         if (latestHaptic) {
                                             val crossedZero = (curGain < 0.0 && clampedG >= 0.0) || (curGain > 0.0 && clampedG <= 0.0)
                                             if (crossedZero) {
@@ -195,11 +197,15 @@ fun EqGraphCanvas(
                                     curGain = nextGain
 
                                     val freshBand = latestBands.firstOrNull { it.bandIndex == lockedBandIndex } ?: hitBand
-                                    val bwDisplay = EqMath.formatBandwidthOct(freshBand.bandwidthOctaves)
-                                    draggingReadout = if (supportsGain) {
-                                        "Band ${lockedBandIndex + 1} • ${EqMath.formatFreqHz(curFreq)} • ${EqMath.formatGainDb(curGain)} • $bwDisplay"
+                                    val bwDisplay = if (freshBand.qMode == EqQMode.Q) {
+                                        EqMath.formatQFactor(freshBand.qOrBw)
                                     } else {
-                                        "Band ${lockedBandIndex + 1} (${freshBand.filterType.shortLabel}) • ${EqMath.formatFreqHz(curFreq)} • $bwDisplay"
+                                        EqMath.formatBandwidthOct(freshBand.bandwidthOctaves)
+                                    }
+                                    draggingReadout = if (supportsGain) {
+                                        "Band ${freshBand.slot} • ${EqMath.formatFreqHz(curFreq)} • ${EqMath.formatGainDb(curGain)} • $bwDisplay"
+                                    } else {
+                                        "Band ${freshBand.slot} (${freshBand.filterType.shortLabel}) • ${EqMath.formatFreqHz(curFreq)} • $bwDisplay"
                                     }
 
                                     latestOnDrag(freshBand, curFreq, if (supportsGain) curGain else null)
@@ -242,10 +248,14 @@ fun EqGraphCanvas(
 
             axisPaint.textSize = 8.5.dp.toPx()
 
-            // 1. Gain horizontal grid lines (±12 dB or ±24 dB)
+            // 1. Gain horizontal grid lines (±12 dB, ±18 dB, ±24 dB, or ±30 dB)
             axisPaint.textAlign = Paint.Align.RIGHT
             val gridGains = EqMath.gridGainsForScale(maxGainDb)
-            val labelStep = if (maxGainDb <= 13.0) 6 else 12
+            val labelStep = when {
+                maxGainDb <= 20.0 -> 6
+                maxGainDb <= 26.0 -> 12
+                else -> 10
+            }
             gridGains.forEach { db ->
                 val y = topPad + EqMath.gainDbToNormalizedY(db, maxGainDb) * graphH
                 val isZero = db == 0.0
@@ -424,7 +434,7 @@ fun EqGraphCanvas(
                 }
 
                 drawContext.canvas.nativeCanvas.drawText(
-                    "${band.bandIndex + 1}",
+                    "${band.slot}",
                     cx,
                     cy + nodeTextPaint.textSize * 0.36f,
                     nodeTextPaint
@@ -432,7 +442,17 @@ fun EqGraphCanvas(
             }
         }
 
-        // Top-right ±12 dB / ±24 dB Scale Toggle Pill
+        if (bands.isEmpty()) {
+            Text(
+                text = "No active EQ bands — tap + Add below",
+                color = StudioColors.TextMuted,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        // Top-right ±12 dB / ±18 dB / ±30 dB Scale Toggle Pill
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -444,7 +464,7 @@ fun EqGraphCanvas(
                 .padding(horizontal = 7.dp, vertical = 3.dp)
         ) {
             Text(
-                text = if (maxGainDb <= 13.0) "\u00B112 dB" else "\u00B124 dB",
+                text = "\u00B1${maxGainDb.toInt()} dB",
                 color = StudioColors.PhosphorAmber,
                 fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,

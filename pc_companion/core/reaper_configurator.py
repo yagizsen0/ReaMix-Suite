@@ -13,7 +13,7 @@ from typing import Optional
 
 from .reaper_locator import is_reaper_running
 
-BRIDGE_VERSION = "2.6"
+BRIDGE_VERSION = "2.8"
 FIREWALL_RULE_NAME = "ReaMix Remote (REAPER WebRC)"
 
 STARTUP_BEGIN_MARKER = "-- BEGIN REAMIX_BRIDGE_AUTOSTART"
@@ -392,7 +392,7 @@ def apply_reaper_configuration(
     1. Running REAPER process guard (blocks reaper.ini writes while REAPER is open).
     2. Timestamped backups into <resource_path>/ReaMix_Backups/<YYYYMMDD_HHMMSS>/.
     3. Line-preserving reaper.ini edit (no configparser).
-    4. Zero-SWS Scripts/__startup.lua delimited block + ReaMix_Bridge.lua v2.6 install.
+    4. Zero-SWS Scripts/__startup.lua delimited block + ReaMix_Bridge.lua v2.8 install.
     """
     resource_path = Path(resource_path)
     if not resource_path.is_dir():

@@ -73,7 +73,8 @@ enum class EqFilterType(
     ALL_PASS(5, "all_pass", "All Pass", "AP", false),
     NOTCH(6, "notch", "Notch", "NT", false),
     BAND_PASS(7, "band_pass", "Band Pass", "BP", false),
-    PARALLEL_BAND_PASS(11, "parallel_band_pass", "Parallel BP", "PB", false);
+    PARALLEL_BAND_PASS(11, "parallel_band_pass", "Parallel BP", "PB", false),
+    TILT_SHELF(-1, "tilt_shelf", "Tilt Shelf", "TL", true);
 
     companion object {
         val SELECTABLE_TYPES: List<EqFilterType> = listOf(
@@ -91,18 +92,21 @@ enum class EqFilterType(
         }
 
         fun fromParamName(paramName: String?): EqFilterType? {
-            val lower = paramName?.trim()?.lowercase(Locale.US) ?: return null
+            val lower = paramName?.trim()?.lowercase(Locale.US)?.replace('-', ' ')?.replace('_', ' ') ?: return null
             if (lower.isEmpty()) return null
             return when {
-                lower.contains("parallel band pass") -> PARALLEL_BAND_PASS
-                lower.contains("band pass") -> BAND_PASS
-                lower.contains("low shelf") -> LOW_SHELF
-                lower.contains("high shelf") -> HIGH_SHELF
-                lower.contains("low pass") || lower.contains("lpf") -> LOW_PASS
-                lower.contains("high pass") || lower.contains("hpf") -> HIGH_PASS
-                lower.contains("all pass") -> ALL_PASS
+                lower.contains("parallel") && lower.contains("band") -> PARALLEL_BAND_PASS
+                lower.contains("band pass") || lower.contains("bandpass") -> BAND_PASS
+                lower.contains("tilt") -> TILT_SHELF
+                lower.contains("low shelf") || lower.contains("lowshelf") -> LOW_SHELF
+                lower.contains("high shelf") || lower.contains("highshelf") -> HIGH_SHELF
+                lower.contains("low cut") || lower.contains("lowcut") || lower.contains("high pass") ||
+                    lower.contains("highpass") || lower.contains("hpf") -> HIGH_PASS
+                lower.contains("high cut") || lower.contains("highcut") || lower.contains("low pass") ||
+                    lower.contains("lowpass") || lower.contains("lpf") -> LOW_PASS
+                lower.contains("all pass") || lower.contains("allpass") -> ALL_PASS
                 lower.contains("notch") -> NOTCH
-                lower.contains("band") -> BAND
+                lower.contains("bell") || lower.contains("peak") || lower.contains("band") -> BAND
                 else -> null
             }
         }
@@ -164,6 +168,284 @@ data class ReaEqInfo(
 )
 
 /**
+ * Unified parametric EQ engine type exported by ReaMix_Bridge.lua v2.7.
+ */
+enum class EqEngine {
+    REAEQ,
+    GENERIC_EQ;
+
+    companion object {
+        fun fromWire(value: String?): EqEngine = when (value?.trim()?.lowercase(Locale.US)) {
+            "reaeq" -> REAEQ
+            else -> GENERIC_EQ
+        }
+    }
+}
+
+/**
+ * Width parameter unit mode for EQ transfer functions & sliders (`oct` for ReaEQ, `q` for Pro-Q 4 / standard EQs).
+ */
+enum class EqQMode {
+    OCT,
+    Q;
+
+    companion object {
+        fun fromWire(value: String?): EqQMode = when (value?.trim()?.lowercase(Locale.US)) {
+            "oct", "octaves", "bw" -> OCT
+            else -> Q
+        }
+    }
+}
+
+/**
+ * Single discrete filter shape discovered on a third-party EQ's Shape parameter via TrackFX_FormatParamValueNormalized.
+ */
+data class EqShapeOption(
+    val label: String,
+    val typeName: String,
+    val filterType: EqFilterType,
+    val norm: Float
+)
+
+/**
+ * Single active EQ band exported inside the unified `"eq"` JSON payload (ReaEQ or third-party EQ like Pro-Q 4).
+ */
+data class UniversalEqBandDetail(
+    val idx: Int,
+    val slot: Int,
+    val isEnabled: Boolean,
+    val filterType: EqFilterType,
+    val rawTypeLabel: String = "",
+    val shapeOptions: List<EqShapeOption> = emptyList(),
+    val freqHz: Double,
+    val gainDb: Double,
+    val qOrBw: Double,
+    val freqParamIndex: Int,
+    val gainParamIndex: Int? = null,
+    val qParamIndex: Int? = null,
+    val enableParamIndex: Int? = null,
+    val usedParamIndex: Int? = null,
+    val shapeParamIndex: Int? = null,
+    val freqNorm: Float = 0.5f,
+    val gainNorm: Float = 0.5f,
+    val qNorm: Float = 0.5f,
+    val freqFormatted: String = "",
+    val gainFormatted: String = "",
+    val qFormatted: String = ""
+)
+
+/**
+ * Unified parametric EQ descriptor exported by ReaMix_Bridge.lua v2.7 for BOTH ReaEQ and third-party EQs.
+ */
+data class UniversalEqInfo(
+    val engine: EqEngine = EqEngine.GENERIC_EQ,
+    val qMode: EqQMode = EqQMode.Q,
+    val minFreqHz: Double = 20.0,
+    val maxFreqHz: Double = 20_000.0,
+    val minGainDb: Double = -24.0,
+    val maxGainDb: Double = 24.0,
+    val canAddBand: Boolean = false,
+    val canDeleteBand: Boolean = false,
+    val maxBands: Int = 24,
+    val bands: List<UniversalEqBandDetail> = emptyList()
+) {
+    val isReaEq: Boolean get() = engine == EqEngine.REAEQ
+}
+
+/**
+ * Installed plugin entry discovered on the studio PC by `LIST_INSTALLED_FX`.
+ */
+data class InstalledFxItem(
+    val id: String,
+    val name: String,
+    val vendor: String = "",
+    val format: String = "VST"
+)
+
+/**
+ * Defensive plugin display name sanitizer ensuring file paths (`C:\...`, `/Library/...`, `utility/volume_pan`),
+ * extensions (`.vst3`, `.dll`, `.jsfx`, etc.), leading format prefixes, and non-vendor tags never appear in the UI.
+ */
+object PluginNameSanitizer {
+    data class CleanPluginMeta(
+        val displayName: String,
+        val vendor: String,
+        val format: String?
+    )
+
+    private val FILE_EXTENSIONS = listOf(
+        ".jsfx-inc", ".component", ".vst3", ".clap", ".jsfx", ".dll", ".lv2", ".vst", ".so", ".au"
+    )
+
+    private val PREFIX_REGEX = Regex("^([A-Za-z0-9]+):\\s*(.+)$")
+    private val TRAILING_PAREN_REGEX = Regex("^(.*?)\\s*\\(([^()]+)\\)\\s*$")
+    private val OUT_TAG_REGEX = Regex("^\\d+\\s*out$")
+    private val IN_OUT_TAG_REGEX = Regex("^\\d+\\s*in,\\s*\\d+\\s*out$")
+    private val CH_TAG_REGEX = Regex("^(\\d+\\s*ch|\\d+\\s*->\\s*\\d+.*)$")
+
+    private val NON_VENDOR_TAGS = setOf(
+        "x86", "x64", "64-bit", "32-bit", "64bit", "32bit", "mono", "stereo", "sc", "sidechain"
+    )
+
+    fun sanitizePluginDisplayName(raw: String): String =
+        parsePluginMeta(raw).displayName
+
+    fun parsePluginMeta(
+        raw: String,
+        explicitVendor: String = "",
+        explicitFormat: String? = null
+    ): CleanPluginMeta {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return CleanPluginMeta(
+                displayName = "",
+                vendor = explicitVendor.trim(),
+                format = explicitFormat?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            )
+        }
+
+        // 1. Detect & strip leading format prefix (VST3i:, VST3:, VSTi:, VST:, CLAP:, AU:, JS:, LV2:, DX:)
+        var detectedFormat: String? = null
+        var rest = trimmed
+        val prefMatch = PREFIX_REGEX.matchEntire(trimmed)
+        if (prefMatch != null) {
+            val prefixUpper = prefMatch.groupValues[1].uppercase(Locale.US)
+            val after = prefMatch.groupValues[2].trim()
+            val mapped = mapFormatPrefix(prefixUpper)
+            if (mapped != null && after.isNotEmpty()) {
+                detectedFormat = mapped
+                rest = after
+            }
+        }
+        if (detectedFormat == null) {
+            detectedFormat = detectFormatFromExtension(trimmed)
+        }
+
+        // 2. Strip Windows ('\') and POSIX ('/' directory) paths while preserving spaced " / " (e.g., "EQ / Filter")
+        rest = stripDirectoryPaths(rest)
+
+        // 3. Strip trailing file extensions case-insensitively
+        rest = stripFileExtensions(rest)
+
+        // 4. Extract trailing vendor in parentheses while ignoring non-vendor tags
+        var vendor = explicitVendor.trim()
+        var working = rest
+        while (true) {
+            val match = TRAILING_PAREN_REGEX.matchEntire(working) ?: break
+            val basePart = match.groupValues[1].trim()
+            val parenPart = match.groupValues[2].trim()
+            if (basePart.isEmpty() || parenPart.isEmpty()) break
+            val lower = parenPart.lowercase(Locale.US)
+            if (isNonVendorTag(lower)) {
+                working = basePart
+            } else {
+                if (vendor.isEmpty()) {
+                    vendor = parenPart
+                }
+                working = basePart
+                break
+            }
+        }
+
+        val cleanName = stripFileExtensions(working).trim().ifEmpty {
+            stripFileExtensions(rest).trim()
+        }
+        val finalFormat = explicitFormat?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() && it != "FX" }
+            ?: detectedFormat
+
+        return CleanPluginMeta(
+            displayName = cleanName,
+            vendor = vendor,
+            format = finalFormat
+        )
+    }
+
+    private fun mapFormatPrefix(prefixUpper: String): String? = when (prefixUpper) {
+        "VST3", "VST3I" -> "VST3"
+        "VST", "VSTI" -> "VST"
+        "CLAP", "CLAPI" -> "CLAP"
+        "JS", "JSFX" -> "JS"
+        "AU", "AUI" -> "AU"
+        "LV2", "LV2I" -> "LV2"
+        "DX", "DXI" -> "DX"
+        else -> null
+    }
+
+    private fun detectFormatFromExtension(text: String): String? {
+        val lower = text.lowercase(Locale.US)
+        return when {
+            lower.contains(".vst3") -> "VST3"
+            lower.contains(".clap") -> "CLAP"
+            lower.contains(".jsfx") -> "JS"
+            lower.contains(".component") || lower.endsWith(".au") -> "AU"
+            lower.contains(".lv2") -> "LV2"
+            lower.contains(".dll") || lower.endsWith(".vst") -> "VST"
+            else -> null
+        }
+    }
+
+    private fun stripDirectoryPaths(input: String): String {
+        var s = input.trim()
+        val lastBackslash = s.lastIndexOf('\\')
+        if (lastBackslash >= 0 && lastBackslash < s.length - 1) {
+            s = s.substring(lastBackslash + 1)
+        }
+        // Strip POSIX / JSFX folder paths (any '/' NOT surrounded by spaces on both sides)
+        var lastDirSlash = -1
+        for (i in s.indices) {
+            if (s[i] == '/') {
+                val prevIsSpace = i > 0 && s[i - 1] == ' '
+                val nextIsSpace = i < s.lastIndex && s[i + 1] == ' '
+                if (!(prevIsSpace && nextIsSpace)) {
+                    lastDirSlash = i
+                }
+            }
+        }
+        if (lastDirSlash >= 0 && lastDirSlash < s.length - 1) {
+            s = s.substring(lastDirSlash + 1)
+        }
+        return s.trim()
+    }
+
+    private fun stripFileExtensions(input: String): String {
+        var s = input.trim()
+        var changed = true
+        while (changed) {
+            changed = false
+            val lower = s.lowercase(Locale.US)
+            for (ext in FILE_EXTENSIONS) {
+                if (lower.length > ext.length && lower.endsWith(ext)) {
+                    s = s.substring(0, s.length - ext.length).trim()
+                    changed = true
+                    break
+                }
+            }
+        }
+        return s
+    }
+
+    private fun isNonVendorTag(lower: String): Boolean =
+        lower in NON_VENDOR_TAGS ||
+            OUT_TAG_REGEX.matches(lower) ||
+            IN_OUT_TAG_REGEX.matches(lower) ||
+            CH_TAG_REGEX.matches(lower)
+}
+
+/**
+ * Paginated installed plugin catalog snapshot returned by `EXTSTATE/ReaMix/installed_fx`.
+ */
+data class InstalledFxPage(
+    val seqTag: Long = 0L,
+    val timestampMs: Long = 0L,
+    val total: Int = 0,
+    val catalogTotal: Int = 0,
+    val page: Int = 0,
+    val hasMore: Boolean = false,
+    val formats: List<String> = emptyList(),
+    val items: List<InstalledFxItem> = emptyList()
+)
+
+/**
  * Live plugin state & paginated parameters returned by `GET_FX_INFO`.
  */
 data class FxPluginInfo(
@@ -179,12 +461,16 @@ data class FxPluginInfo(
     val wetParam: FxParameter? = null,
     val reaEqBands: List<ReaEqBandConfig> = emptyList(),
     val reaEqInfo: ReaEqInfo? = null,
+    val eqInfo: UniversalEqInfo? = null,
     val timestampMs: Long = 0L,
     val seqTag: Long = 0L,
     val bridgeError: String? = null
 ) {
     val isReaEq: Boolean
         get() = name.contains("ReaEQ", ignoreCase = true)
+
+    val hasUnifiedEq: Boolean
+        get() = eqInfo != null
 
     val hasMorePages: Boolean
         get() = parameters.size < totalParamCount
@@ -204,7 +490,7 @@ data class FxParamAck(
 )
 
 /**
- * Real-time physical-unit acknowledgment returned by `SET_REAEQ_BAND`.
+ * Real-time physical-unit acknowledgment returned by `SET_REAEQ_BAND` and `SET_EQ_BAND`.
  */
 data class ReaEqBandAck(
     val trackIndex: Int,
@@ -218,7 +504,12 @@ data class ReaEqBandAck(
     val bwFormatted: String,
     val timestampMs: Long = 0L,
     val seqTag: Long = 0L,
-    val gainRaw: Double = 1.0
+    val gainRaw: Double = 1.0,
+    val slot: Int = bandIndex + 1,
+    val qOrBw: Double = bwOct,
+    val typeName: String? = null,
+    val rawTypeLabel: String? = null,
+    val isEnabled: Boolean? = null
 )
 
 /**
@@ -228,7 +519,10 @@ data class BridgeCmdResult(
     val seqTag: Long,
     val ok: Boolean,
     val errorMessage: String,
-    val timestampMs: Long = 0L
+    val timestampMs: Long = 0L,
+    val addedFxIndex: Int? = null,
+    val addedFxName: String? = null,
+    val addedSlot: Int? = null
 )
 
 /**
@@ -257,9 +551,17 @@ data class MappedEqBand(
     val gainMaxDb: Double = 12.04,
     val gainMinRaw: Double = 0.0,
     val gainMaxRaw: Double = 4.0,
-    val colorArgb: Long
+    val colorArgb: Long,
+    val slot: Int = bandIndex + 1,
+    val qMode: EqQMode = EqQMode.OCT,
+    val rawTypeLabel: String = filterType.displayName,
+    val shapeOptions: List<EqShapeOption> = emptyList(),
+    val enableParamIndex: Int? = null,
+    val usedParamIndex: Int? = null,
+    val shapeParamIndex: Int? = null
 ) {
     val supportsGain: Boolean get() = filterType.supportsGain
+    val qOrBw: Double get() = bandwidthOctaves
 }
 
 /**

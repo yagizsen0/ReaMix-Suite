@@ -13,6 +13,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.reamix.remote.data.model.AppSettings
 import com.reamix.remote.data.model.ConnectionMode
 import com.reamix.remote.data.model.ConnectionProfile
+import com.reamix.remote.data.model.InstalledFxItem
+import com.reamix.remote.data.model.PluginNameSanitizer
 import com.reamix.remote.data.model.TimeDisplayMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -39,6 +41,7 @@ class PreferencesRepository(private val context: Context) {
         val SAVED_PROFILES_JSON = stringPreferencesKey("saved_profiles_json")
 
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val FULLSCREEN_IMMERSIVE = booleanPreferencesKey("fullscreen_immersive")
         val POLLING_INTERVAL_MS = longPreferencesKey("polling_interval_ms")
         val PIN_MASTER_FADER = booleanPreferencesKey("pin_master_fader")
         val SHOW_DB_SCALE = booleanPreferencesKey("show_db_scale")
@@ -49,6 +52,7 @@ class PreferencesRepository(private val context: Context) {
         val AUTO_FALLBACK_WIFI = booleanPreferencesKey("auto_fallback_wifi")
         val USB_TETHER_HOST = stringPreferencesKey("usb_tether_host")
         val FAVORITE_PLUGINS_JSON = stringPreferencesKey("favorite_plugins_json")
+        val RECENT_PLUGINS_JSON = stringPreferencesKey("recent_plugins_json")
         val PINNED_FX_PARAMS_JSON = stringPreferencesKey("pinned_fx_params_json")
     }
 
@@ -76,6 +80,10 @@ class PreferencesRepository(private val context: Context) {
         decodeStringList(prefs[Keys.FAVORITE_PLUGINS_JSON].orEmpty())
     }
 
+    val recentPluginsFlow: Flow<List<InstalledFxItem>> = safePrefs.map { prefs ->
+        decodeRecentPlugins(prefs[Keys.RECENT_PLUGINS_JSON].orEmpty())
+    }
+
     val pinnedFxParamsFlow: Flow<Map<String, Set<Int>>> = safePrefs.map { prefs ->
         decodePinnedFxParams(prefs[Keys.PINNED_FX_PARAMS_JSON].orEmpty())
     }
@@ -91,6 +99,7 @@ class PreferencesRepository(private val context: Context) {
 
         AppSettings(
             keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
+            fullscreenImmersive = prefs[Keys.FULLSCREEN_IMMERSIVE] ?: true,
             pollingIntervalMs = (prefs[Keys.POLLING_INTERVAL_MS] ?: 100L).coerceIn(50L, 250L),
             pinMasterFader = prefs[Keys.PIN_MASTER_FADER] ?: true,
             showDbScale = prefs[Keys.SHOW_DB_SCALE] ?: true,
@@ -162,6 +171,37 @@ class PreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun toggleFavoritePlugin(pluginKey: String) {
+        val cleaned = pluginKey.trim()
+        if (cleaned.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.FAVORITE_PLUGINS_JSON].orEmpty()).toMutableList()
+            val idx = current.indexOfFirst { it.equals(cleaned, ignoreCase = true) }
+            if (idx >= 0) {
+                current.removeAt(idx)
+            } else {
+                current.add(0, cleaned)
+            }
+            prefs[Keys.FAVORITE_PLUGINS_JSON] = encodeStringList(current)
+        }
+    }
+
+    suspend fun recordRecentPlugin(item: InstalledFxItem) {
+        val cleanedIdent = item.id.trim()
+        if (cleanedIdent.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeRecentPlugins(prefs[Keys.RECENT_PLUGINS_JSON].orEmpty())
+                .filterNot {
+                    it.id.equals(cleanedIdent, ignoreCase = true) ||
+                        it.name.equals(item.name, ignoreCase = true)
+                }
+                .toMutableList()
+            current.add(0, item.copy(id = cleanedIdent))
+            val trimmed = current.take(MAX_RECENT_PLUGINS)
+            prefs[Keys.RECENT_PLUGINS_JSON] = encodeRecentPlugins(trimmed)
+        }
+    }
+
     suspend fun togglePinnedFxParam(pluginName: String, paramIndex: Int) {
         val key = pluginName.trim()
         if (key.isEmpty()) return
@@ -182,6 +222,7 @@ class PreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             val current = AppSettings(
                 keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
+                fullscreenImmersive = prefs[Keys.FULLSCREEN_IMMERSIVE] ?: true,
                 pollingIntervalMs = (prefs[Keys.POLLING_INTERVAL_MS] ?: 100L).coerceIn(50L, 250L),
                 pinMasterFader = prefs[Keys.PIN_MASTER_FADER] ?: true,
                 showDbScale = prefs[Keys.SHOW_DB_SCALE] ?: true,
@@ -198,6 +239,7 @@ class PreferencesRepository(private val context: Context) {
             )
             val updated = transform(current)
             prefs[Keys.KEEP_SCREEN_ON] = updated.keepScreenOn
+            prefs[Keys.FULLSCREEN_IMMERSIVE] = updated.fullscreenImmersive
             prefs[Keys.POLLING_INTERVAL_MS] = updated.pollingIntervalMs.coerceIn(50L, 250L)
             prefs[Keys.PIN_MASTER_FADER] = updated.pinMasterFader
             prefs[Keys.SHOW_DB_SCALE] = updated.showDbScale
@@ -295,5 +337,55 @@ class PreferencesRepository(private val context: Context) {
             }
             result
         }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeRecentPlugins(items: List<InstalledFxItem>): String {
+        val array = JSONArray()
+        items.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("n", item.name)
+                    put("t", item.format)
+                    put("v", item.vendor)
+                }
+            )
+        }
+        return array.toString()
+    }
+
+    private fun decodeRecentPlugins(json: String): List<InstalledFxItem> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(json)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val ident = obj.optString("id").trim()
+                    val rawName = obj.optString("n").trim()
+                    if (ident.isEmpty() && rawName.isEmpty()) continue
+                    val fmt = obj.optString("t").ifBlank { obj.optString("f", "FX") }.ifBlank { "FX" }
+                    val cleaned = PluginNameSanitizer.parsePluginMeta(
+                        raw = rawName.ifEmpty { ident },
+                        explicitVendor = obj.optString("v", ""),
+                        explicitFormat = fmt
+                    )
+                    val safeName = cleaned.displayName.ifEmpty { PluginNameSanitizer.sanitizePluginDisplayName(ident) }
+                    if (safeName.isEmpty()) continue
+                    add(
+                        InstalledFxItem(
+                            id = ident.ifEmpty { rawName },
+                            name = safeName,
+                            vendor = cleaned.vendor,
+                            format = cleaned.format ?: fmt
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        private const val MAX_RECENT_PLUGINS = 20
     }
 }

@@ -41,6 +41,54 @@ data class TrackFlags(
 }
 
 /**
+ * REAPER per-track automation mode (`reaper.GetTrackAutomationMode` / `I_AUTOMODE`).
+ */
+enum class TrackAutomationMode(
+    val code: Int,
+    val shortLabel: String,
+    val displayName: String,
+    val consoleHint: String
+) {
+    TRIM_READ(0, "TRM", "Trim/Read", "Play back envelopes while fader trims overall level."),
+    READ(1, "READ", "Read", "Follow written automation envelopes during playback."),
+    TOUCH(2, "TCH", "Touch", "Write automation while touching control; returns on release."),
+    WRITE(3, "WRT", "Write", "Caution: continuously overwrites all active envelopes on play."),
+    LATCH(4, "LTCH", "Latch", "Write on touch and hold final value after releasing control."),
+    LATCH_PREVIEW(5, "PRV", "Latch Preview", "Audition automation moves safely without overwriting envelopes.");
+
+    companion object {
+        fun fromCode(code: Int?): TrackAutomationMode =
+            entries.firstOrNull { it.code == code } ?: TRIM_READ
+    }
+}
+
+/**
+ * REAPER project-wide global automation override (`reaper.GetGlobalAutomationOverride`).
+ */
+enum class GlobalAutomationOverride(
+    val code: Int,
+    val shortLabel: String,
+    val displayName: String,
+    val consoleHint: String
+) {
+    OFF(-1, "AUTO", "Per-Track (Off)", "Each channel follows its own automation mode."),
+    TRIM_READ(0, "TRM", "Trim/Read", "Override all tracks to Trim/Read."),
+    READ(1, "READ", "Read", "Override all tracks to Read."),
+    TOUCH(2, "TCH", "Touch", "Override all tracks to Touch."),
+    WRITE(3, "WRT", "Write", "Caution: override all tracks to Write mode."),
+    LATCH(4, "LTCH", "Latch", "Override all tracks to Latch."),
+    LATCH_PREVIEW(5, "PRV", "Latch Preview", "Override all tracks to Latch Preview."),
+    BYPASS_ALL(6, "BYP", "Bypass All", "Temporarily bypass all automation envelopes.");
+
+    val isOverrideActive: Boolean get() = this != OFF
+
+    companion object {
+        fun fromCode(code: Int?): GlobalAutomationOverride =
+            entries.firstOrNull { it.code == code } ?: OFF
+    }
+}
+
+/**
  * Represents a REAPER mixer channel strip (index 0 = Master, 1..N = project tracks).
  */
 data class ReaperTrack(
@@ -52,7 +100,8 @@ data class ReaperTrack(
     val meterPeakTenthsDb: Float = -1500f,
     val meterPosTenthsDb: Float = -1500f,
     val sendCount: Int = 0,
-    val colorArgb: Long? = null
+    val colorArgb: Long? = null,
+    val automationMode: TrackAutomationMode = TrackAutomationMode.TRIM_READ
 ) {
     val isMaster: Boolean get() = index == 0
     val meterPeakDb: Float get() = meterPeakTenthsDb / 10f
@@ -202,6 +251,7 @@ enum class TimeDisplayMode {
 
 data class AppSettings(
     val keepScreenOn: Boolean = true,
+    val fullscreenImmersive: Boolean = true,
     val pollingIntervalMs: Long = 100L,
     val pinMasterFader: Boolean = true,
     val showDbScale: Boolean = true,
@@ -260,7 +310,10 @@ data class BridgeState(
     val bpm: Double? = null,
     val timeSigNum: Int? = null,
     val timeSigDen: Int? = null,
-    val heartbeat: Long? = null
+    val heartbeat: Long? = null,
+    val trackAutomationModes: Map<Int, TrackAutomationMode> = emptyMap(),
+    val globalAutomationOverride: GlobalAutomationOverride = GlobalAutomationOverride.OFF,
+    val trackColors: Map<Int, Long?> = emptyMap()
 ) {
     val isOutdated: Boolean
         get() = isOnline && !isVersionAtLeast(MIN_REQUIRED_VERSION)
@@ -281,7 +334,7 @@ data class BridgeState(
     }
 
     companion object {
-        const val MIN_REQUIRED_VERSION = "2.6"
+        const val MIN_REQUIRED_VERSION = "2.8"
     }
 }
 
@@ -305,14 +358,16 @@ object BridgeCommandBuilder {
 
     fun setTrackColor(seqId: Long, trackIndex: Int, hexColorOrDefault: String): String {
         val cleaned = hexColorOrDefault.trim().uppercase(java.util.Locale.US)
-        val arg = if (cleaned == "DEFAULT" || cleaned.isEmpty() || cleaned == "0") {
-            "DEFAULT"
-        } else {
-            val bare = cleaned.removePrefix("#")
-            if (bare.length == 6 && bare.all { it in '0'..'9' || it in 'A'..'F' }) {
-                "#$bare"
-            } else {
-                "DEFAULT"
+        val arg = when {
+            cleaned == "DEFAULT" || cleaned.isEmpty() || cleaned == "0" -> "DEFAULT"
+            cleaned == "RANDOM" -> "RANDOM"
+            else -> {
+                val bare = cleaned.removePrefix("#")
+                if (bare.length == 6 && bare.all { it in '0'..'9' || it in 'A'..'F' }) {
+                    "#$bare"
+                } else {
+                    "DEFAULT"
+                }
             }
         }
         return "$seqId|COLOR|$trackIndex|$arg"
@@ -411,6 +466,62 @@ object BridgeCommandBuilder {
 
     fun setTrackInput(seqId: Long, trackIndex: Int, recInputBitmask: Int): String =
         "$seqId|SET_TRACK_INPUT|$trackIndex|$recInputBitmask"
+
+    fun setEqBand(
+        seqId: Long,
+        trackIndex: Int,
+        fxIndex: Int,
+        slotIndex: Int,
+        freqHz: Double? = null,
+        gainDb: Double? = null,
+        qOrBw: Double? = null,
+        enabled: Boolean? = null,
+        shapeNorm: Float? = null
+    ): String {
+        val f = freqHz?.let { String.format(java.util.Locale.US, "%.2f", it.coerceIn(10.0, 30000.0)) } ?: "-"
+        val g = gainDb?.let { String.format(java.util.Locale.US, "%.2f", it.coerceIn(-90.0, 36.0)) } ?: "-"
+        val q = qOrBw?.let { String.format(java.util.Locale.US, "%.3f", it.coerceIn(0.025, 40.0)) } ?: "-"
+        val e = enabled?.let { if (it) "1" else "0" } ?: "-"
+        val s = shapeNorm?.let { String.format(java.util.Locale.US, "%.5f", it.coerceIn(0f, 1f)) } ?: "-"
+        return "$seqId|SET_EQ_BAND|$trackIndex|$fxIndex|$slotIndex|$f|$g|$q|$e|$s"
+    }
+
+    fun addEqBand(
+        seqId: Long,
+        trackIndex: Int,
+        fxIndex: Int,
+        filterType: EqFilterType = EqFilterType.BAND,
+        freqHz: Double = 1000.0
+    ): String {
+        val safeFreq = String.format(java.util.Locale.US, "%.2f", freqHz.coerceIn(10.0, 30000.0))
+        return "$seqId|ADD_EQ_BAND|$trackIndex|$fxIndex|${filterType.canonicalName}|$safeFreq"
+    }
+
+    fun deleteEqBand(seqId: Long, trackIndex: Int, fxIndex: Int, slotIndex: Int): String =
+        "$seqId|DELETE_EQ_BAND|$trackIndex|$fxIndex|$slotIndex"
+
+    fun resetEqBand(seqId: Long, trackIndex: Int, fxIndex: Int, slotIndex: Int): String =
+        "$seqId|RESET_EQ_BAND|$trackIndex|$fxIndex|$slotIndex"
+
+    fun listInstalledFx(
+        seqId: Long,
+        query: String = "",
+        formatFilter: String = "ALL",
+        page: Int = 0,
+        pageSize: Int = 40,
+        forceRefresh: Boolean = false
+    ): String {
+        val safeQ = sanitizeArg(query)
+        val safeFmt = sanitizeArg(formatFilter).uppercase(java.util.Locale.US).ifEmpty { "ALL" }
+        val refreshFlag = if (forceRefresh) "1" else "0"
+        return "$seqId|LIST_INSTALLED_FX|$safeQ|$safeFmt|${page.coerceAtLeast(0)}|${pageSize.coerceIn(1, 100)}|$refreshFlag"
+    }
+
+    fun setTrackAutomationMode(seqId: Long, trackIndex: Int, mode: TrackAutomationMode): String =
+        "$seqId|SET_AUTOMODE|$trackIndex|${mode.code}"
+
+    fun setGlobalAutomationOverride(seqId: Long, mode: GlobalAutomationOverride): String =
+        "$seqId|SET_GLOBAL_AUTOMODE|${mode.code}"
 }
 
 object StudioPresetColors {
@@ -446,4 +557,56 @@ object StudioPresetColors {
         "ReaTune",
         "ReaSynth"
     )
+}
+
+/**
+ * Pure Kotlin generator for vivid, high-contrast studio console track colors (`#RRGGBB`),
+ * guaranteed distinct from a track's previous color.
+ */
+object StudioColorGenerator {
+    fun generateVividRandomColorHex(
+        currentColorArgb: Long? = null,
+        random: kotlin.random.Random = kotlin.random.Random.Default
+    ): String {
+        val prevR = currentColorArgb?.let { ((it shr 16) and 0xFFL).toInt() }
+        val prevG = currentColorArgb?.let { ((it shr 8) and 0xFFL).toInt() }
+        val prevB = currentColorArgb?.let { (it and 0xFFL).toInt() }
+
+        var chosenR = 41
+        var chosenG = 182
+        var chosenB = 246
+
+        for (attempt in 0 until 6) {
+            val hue = random.nextDouble() * 360.0
+            val sat = 0.65 + random.nextDouble() * 0.25
+            val value = 0.75 + random.nextDouble() * 0.20
+            val (r, g, b) = hsvToRgb(hue, sat, value)
+            chosenR = r
+            chosenG = g
+            chosenB = b
+            if (prevR == null || prevG == null || prevB == null) break
+            val dist = kotlin.math.abs(r - prevR) + kotlin.math.abs(g - prevG) + kotlin.math.abs(b - prevB)
+            if (dist >= 120) break
+        }
+        return String.format(java.util.Locale.US, "#%02X%02X%02X", chosenR, chosenG, chosenB)
+    }
+
+    private fun hsvToRgb(hDeg: Double, s: Double, v: Double): Triple<Int, Int, Int> {
+        val h = ((hDeg % 360.0 + 360.0) % 360.0) / 60.0
+        val c = v * s
+        val x = c * (1.0 - kotlin.math.abs((h % 2.0) - 1.0))
+        val m = v - c
+        val (r1, g1, b1) = when {
+            h < 1.0 -> Triple(c, x, 0.0)
+            h < 2.0 -> Triple(x, c, 0.0)
+            h < 3.0 -> Triple(0.0, c, x)
+            h < 4.0 -> Triple(0.0, x, c)
+            h < 5.0 -> Triple(x, 0.0, c)
+            else -> Triple(c, 0.0, x)
+        }
+        val r = ((r1 + m) * 255.0 + 0.5).toInt().coerceIn(0, 255)
+        val g = ((g1 + m) * 255.0 + 0.5).toInt().coerceIn(0, 255)
+        val b = ((b1 + m) * 255.0 + 0.5).toInt().coerceIn(0, 255)
+        return Triple(r, g, b)
+    }
 }

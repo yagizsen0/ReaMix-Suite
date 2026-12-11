@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.data.model.StudioPresetColors
+import com.reamix.remote.ui.theme.ImmersiveWindowEffect
 import com.reamix.remote.ui.theme.StudioColors
 import java.util.Locale
 
@@ -123,6 +124,7 @@ fun AddTrackDialog(
         titleContentColor = StudioColors.TextPrimary,
         textContentColor = StudioColors.TextPrimary,
         title = {
+            ImmersiveWindowEffect()
             Text(
                 text = "Add New Track",
                 fontWeight = FontWeight.SemiBold,
@@ -248,6 +250,7 @@ fun DeleteTrackConfirmDialog(
         titleContentColor = StudioColors.TextPrimary,
         textContentColor = StudioColors.TextPrimary,
         title = {
+            ImmersiveWindowEffect()
             Text(
                 text = "Delete Track #${track.index}?",
                 color = StudioColors.MuteActive,
@@ -295,6 +298,7 @@ fun QuickRenameTrackDialog(
         containerColor = StudioColors.ChannelStrip,
         titleContentColor = StudioColors.TextPrimary,
         title = {
+            ImmersiveWindowEffect()
             Text("Rename Track #${track.index}", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         },
         text = {
@@ -548,6 +552,7 @@ fun QuickColorDialog(
         containerColor = StudioColors.ChannelStrip,
         titleContentColor = StudioColors.TextPrimary,
         title = {
+            ImmersiveWindowEffect()
             Text("Track #${track.index} Color", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         },
         text = {
@@ -605,6 +610,7 @@ fun AddPluginDialog(
         containerColor = StudioColors.ChannelStrip,
         titleContentColor = StudioColors.TextPrimary,
         title = {
+            ImmersiveWindowEffect()
             Column {
                 Text("Add Plugin (FX)", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 Text(
@@ -833,6 +839,7 @@ fun BridgeSetupDialog(
         containerColor = StudioColors.ChannelStrip,
         titleContentColor = StudioColors.TextPrimary,
         title = {
+            ImmersiveWindowEffect()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -865,7 +872,7 @@ fun BridgeSetupDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "ReaMix_Bridge.lua (v3.0) unlocks track renaming, exact RGB colors, Arrangement Timeline clips & loop handles, calibrated ReaEQ (physical Hz/dB/oct + Add/Delete Band), live Plugin (FX) editing, and exact live BPM over your existing WebRC port.",
+                    text = "ReaMix_Bridge.lua (v2.8) unlocks Universal Parametric EQ (ReaEQ + FabFilter Pro-Q 4/3, Kirchhoff, TDR Nova), Automatic Installed Plugin Browser, Track & Global Automation Modes, Audio/MIDI Track Input Selection, Arrangement Timeline, track renaming, exact OS-independent RGB track colors, and exact live BPM over your existing WebRC port.",
                     color = StudioColors.TextSecondary,
                     fontSize = 12.sp
                 )

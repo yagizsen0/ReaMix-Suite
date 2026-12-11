@@ -1,26 +1,32 @@
--- ReaMix_Bridge.lua (v2.6)
+-- ReaMix_Bridge.lua (v2.8)
 -- Companion background ReaScript for ReaMix Remote (Android)
 -- Communicates over REAPER's existing built-in Web Control Interface (WebRC)
 -- using native EXTSTATE commands — zero extra network ports or servers required.
 --
--- Features (v2.6):
---   - Track Rename, Exact RGB Color, FX Chain List / Add / Bypass / Remove
+-- Features (v2.8):
+--   - Track Rename, OS-Independent Exact RGB Track Color Sync ("tc") & Bulletproof COLOR/RANDOM/DEFAULT
+--   - FX Chain List / Add / Bypass / Remove with Sanitized Installed Plugin Scanner (zero file paths)
+--   - Track Automation Modes (Trim/Read, Read, Touch, Write, Latch, Latch Preview) + Global Override
 --   - Track Recording Input Discovery & Assignment (Audio Mono, Audio Stereo, MIDI Device & Channel, None)
 --   - Live Project Tempo (BPM) & Time Signature Telemetry + Direct BPM Control
 --   - Arrangement Timeline Data (Tracks, Media Item Clips, Loop Range) & Loop Control
 --   - Live FX Parameter Inspection, Real-Time Editing, Preset Navigation
---   - Calibrated ReaEQ v7 Engine:
+--   - Calibrated ReaEQ v7 Engine (preserved intact):
 --       * Canonical typeName derived from TrackFX_GetParamName + REAPER v7 BANDTYPE enum (8 = Band)
 --       * Auto-scaled Gain (maxG / 4.0) & Bandwidth (4.0 / maxB) working identically for maxval = 1.0 or 4.0
 --       * Native TrackFX_GetNamedConfigParm / SetNamedConfigParm("vst_chunk") Add & Delete Band
---       * Explicit cmd_result JSON reporting (zero silent failures) & version telemetry ("v":"2.6")
+--   - Universal Third-Party Parametric EQ Engine (FabFilter Pro-Q 4/3, Kirchhoff-EQ, TDR Nova, Waves F6, etc.):
+--       * Full parameter discovery across all parameters (350+ params supported)
+--       * Glitch-free binary search via TrackFX_FormatParamValueNormalized (< 0.1% precision)
+--       * Dynamic shape option discovery + native Add/Delete Band via Band N Used / Enable slots
+--   - Explicit cmd_result JSON reporting (zero silent failures) & version telemetry ("v":"2.8")
 --
 -- Installation / Upgrade:
 --   1. Save this file to your REAPER Scripts folder (replacing any older ReaMix_Bridge.lua).
 --   2. In REAPER, open Actions > Show action list... > New action... > Load ReaScript...
 --   3. Run "Script: ReaMix_Bridge.lua" (if updating, stop and restart the running instance).
 
-local BRIDGE_VERSION = "2.6"
+local BRIDGE_VERSION = "2.8"
 local SECTION = "ReaMix"
 local CMD_KEY = "cmd"
 local STATE_KEY = "state"
@@ -30,6 +36,7 @@ local FX_INFO_KEY = "fx_info"
 local FX_PARAM_ACK_KEY = "fx_param_ack"
 local CMD_RESULT_KEY = "cmd_result"
 local INPUTS_KEY = "inputs_data"
+local INSTALLED_FX_KEY = "installed_fx"
 local INSTANCE_KEY = "instance_token"
 
 -- Single-instance guard: terminates any older defer loop cleanly (even across __startup.lua + SWS)
@@ -44,6 +51,14 @@ local last_seq = ""
 local last_state_publish = 0.0
 local STATE_INTERVAL_SEC = 0.25
 local MAX_TIMELINE_ITEMS = 250
+
+-- Lazily built in-memory installed plugin catalog (rebuilt only on first query or forceRefresh)
+local installed_fx_cache = nil
+local installed_fx_formats = {}
+local installed_fx_by_id = {}
+
+-- Cached shape option discovery per plugin+shapeParam signature to avoid repeated probing
+local shape_options_cache = {}
 
 local function now_ms()
   return math.floor(reaper.time_precise() * 1000)
@@ -77,12 +92,14 @@ local function json_str(str)
   return "\"" .. json_escape(str) .. "\""
 end
 
-local function publish_cmd_result(seq, ok, err_msg)
+local function publish_cmd_result(seq, ok, err_msg, extra_json)
+  local extra = (extra_json and extra_json ~= "") and ("," .. extra_json) or ""
   local payload = string.format(
-    "{\"seq\":%s,\"ok\":%s,\"err\":%s,\"ts\":%d}",
+    "{\"seq\":%s,\"ok\":%s,\"err\":%s%s,\"ts\":%d}",
     json_str(seq or ""),
     ok and "true" or "false",
     json_str(err_msg or ""),
+    extra,
     now_ms()
   )
   reaper.SetExtState(SECTION, CMD_RESULT_KEY, payload, false)
@@ -92,6 +109,63 @@ local function native_color_to_hex(native_color)
   if not native_color or native_color == 0 then return "" end
   local r, g, b = reaper.ColorFromNative(native_color)
   return string.format("#%02X%02X%02X", r & 0xFF, g & 0xFF, b & 0xFF)
+end
+
+local function get_track_hex_color(track)
+  if not track then return "" end
+  local native_col = reaper.GetTrackColor(track)
+  if native_col and native_col ~= 0 then
+    local r, g, b = reaper.ColorFromNative(native_col)
+    return string.format("#%02X%02X%02X", r & 0xFF, g & 0xFF, b & 0xFF)
+  end
+  return ""
+end
+
+local function hsv_to_rgb(h_deg, s, v)
+  local h = (h_deg % 360.0) / 60.0
+  local c = v * s
+  local x = c * (1.0 - math.abs((h % 2.0) - 1.0))
+  local m = v - c
+  local r1, g1, b1 = 0.0, 0.0, 0.0
+  if h < 1.0 then
+    r1, g1, b1 = c, x, 0.0
+  elseif h < 2.0 then
+    r1, g1, b1 = x, c, 0.0
+  elseif h < 3.0 then
+    r1, g1, b1 = 0.0, c, x
+  elseif h < 4.0 then
+    r1, g1, b1 = 0.0, x, c
+  elseif h < 5.0 then
+    r1, g1, b1 = x, 0.0, c
+  else
+    r1, g1, b1 = c, 0.0, x
+  end
+  local r = math.max(0, math.min(255, math.floor((r1 + m) * 255.0 + 0.5)))
+  local g = math.max(0, math.min(255, math.floor((g1 + m) * 255.0 + 0.5)))
+  local b = math.max(0, math.min(255, math.floor((b1 + m) * 255.0 + 0.5)))
+  return r, g, b
+end
+
+local function pick_random_studio_rgb(track)
+  local cur_r, cur_g, cur_b = nil, nil, nil
+  if track then
+    local nc = reaper.GetTrackColor(track)
+    if nc and nc ~= 0 then
+      cur_r, cur_g, cur_b = reaper.ColorFromNative(nc)
+    end
+  end
+  local best_r, best_g, best_b = 41, 182, 246
+  for attempt = 1, 3 do
+    local hue = math.random() * 360.0
+    local sat = 0.65 + math.random() * 0.25
+    local val = 0.75 + math.random() * 0.20
+    local r, g, b = hsv_to_rgb(hue, sat, val)
+    best_r, best_g, best_b = r, g, b
+    if cur_r == nil then break end
+    local dist = math.abs(r - cur_r) + math.abs(g - cur_g) + math.abs(b - cur_b)
+    if dist >= 120 then break end
+  end
+  return best_r, best_g, best_b
 end
 
 local function sanitize_legacy_field(str)
@@ -158,14 +232,24 @@ local function base64_encode(bytes)
   return table.concat(out)
 end
 
--- Parse first numeric value cleanly from a REAPER formatted parameter string (e.g. "0.80 oct", "1.20")
+-- Parse first numeric value cleanly from a REAPER formatted parameter string (e.g. "0.80 oct", "1.41", "+3.50 dB")
 local function parse_formatted_number(fmt)
   if not fmt then return nil end
   local lower = tostring(fmt):lower():gsub(",", ".")
   return tonumber(lower:match("([-+]?%d+%.?%d*)"))
 end
 
--- Parse numeric Hz cleanly from REAPER formatted frequency string (e.g. "61.5 Hz", "1.2 kHz", "100.0")
+-- Parse numeric dB cleanly from formatted string (handling "-inf" / "-∞")
+local function parse_formatted_gain_db(fmt)
+  if not fmt then return nil end
+  local lower = tostring(fmt):lower():gsub(",", ".")
+  if lower:find("inf", 1, true) or lower:find("\226\136\158", 1, true) then
+    return -90.0
+  end
+  return tonumber(lower:match("([-+]?%d+%.?%d*)"))
+end
+
+-- Parse numeric Hz cleanly from REAPER formatted frequency string (e.g. "61.5 Hz", "1.25 kHz", "100.0")
 local function parse_formatted_freq_hz(fmt)
   if not fmt then return nil end
   local lower = tostring(fmt):lower():gsub(",", ".")
@@ -210,6 +294,31 @@ local function resolve_reaeq_type_name(param_name, band_type_int)
   return map[band_type_int] or "band"
 end
 
+-- Canonicalize any third-party EQ shape string (Pro-Q 4/3, Kirchhoff-EQ, TDR Nova, Waves F6, etc.)
+local function canonicalize_eq_shape(label)
+  if not label or label == "" then return "band" end
+  local lower = tostring(label):lower():gsub("[%-%_]", " ")
+  if lower:find("parallel", 1, true) and lower:find("band", 1, true) then return "parallel_band_pass" end
+  if lower:find("band pass", 1, true) or lower:find("bandpass", 1, true) or lower == "bp" then return "band_pass" end
+  if lower:find("all pass", 1, true) or lower:find("allpass", 1, true) or lower == "ap" then return "all_pass" end
+  if lower:find("tilt", 1, true) then return "tilt_shelf" end
+  if lower:find("low shelf", 1, true) or lower:find("lowshelf", 1, true) or lower == "ls" then return "low_shelf" end
+  if lower:find("high shelf", 1, true) or lower:find("highshelf", 1, true) or lower == "hs" then return "high_shelf" end
+  if lower:find("low cut", 1, true) or lower:find("lowcut", 1, true) or lower:find("high pass", 1, true)
+      or lower:find("highpass", 1, true) or lower:find("hpf", 1, true) or lower == "hp" or lower == "lc" then
+    return "high_pass"
+  end
+  if lower:find("high cut", 1, true) or lower:find("highcut", 1, true) or lower:find("low pass", 1, true)
+      or lower:find("lowpass", 1, true) or lower:find("lpf", 1, true) or lower == "lp" or lower == "hc" then
+    return "low_pass"
+  end
+  if lower:find("notch", 1, true) then return "notch" end
+  if lower:find("bell", 1, true) or lower:find("peak", 1, true) or lower:find("band", 1, true) or lower:find("param", 1, true) then
+    return "band"
+  end
+  return "band"
+end
+
 local function canonical_type_to_reaeq_int(type_name)
   local lower = tostring(type_name or "band"):lower()
   if lower == "low_shelf" then return 0 end
@@ -222,6 +331,10 @@ local function canonical_type_to_reaeq_int(type_name)
   if lower == "parallel_band_pass" then return 11 end
   return 8 -- REAPER v7 default standard Band/Peak
 end
+
+-- ============================================================================
+-- Calibrated ReaEQ v7 Engine (Preserved Byte-For-Byte Behavior)
+-- ============================================================================
 
 -- Auto-scaled ReaEQ Gain reading via TrackFX_GetParam (works identically whether maxG = 1.0 or maxG = 4.0):
 -- unityRaw = maxG / 4.0 (0.25 when maxG = 1.0; 1.0 when maxG = 4.0)
@@ -256,15 +369,17 @@ local function publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p
   local act_bw = reaeq_read_bw_oct(track, fx_idx, bw_p)
 
   local ack = string.format(
-    "{\"ts\":%d,\"seq\":%s,\"ti\":%d,\"fi\":%d,\"bi\":%d,\"freqHz\":%.3f,\"gainDb\":%.3f,\"gainRaw\":%.6f,\"bwOct\":%.3f,\"ff\":%s,\"gf\":%s,\"bf\":%s}",
+    "{\"ts\":%d,\"seq\":%s,\"ti\":%d,\"fi\":%d,\"bi\":%d,\"slot\":%d,\"freqHz\":%.3f,\"gainDb\":%.3f,\"gainRaw\":%.6f,\"bwOct\":%.3f,\"qOrBw\":%.3f,\"ff\":%s,\"gf\":%s,\"bf\":%s}",
     now_ms(),
     json_str(seq or ""),
     track_idx,
     fx_idx,
     band_idx,
+    band_idx + 1,
     act_hz,
     act_db,
     act_linear_amp,
+    act_bw,
     act_bw,
     json_str(f_fmt or ""),
     json_str(act_db <= -60.0 and "-inf dB" or string.format("%.1f dB", act_db)),
@@ -314,6 +429,7 @@ local function inspect_reaeq_bands(track, fx_idx)
 
     bands[#bands + 1] = {
       idx = b,
+      slot = b + 1,
       type = b_type_int,
       typeName = canonical_type,
       enabled = enabled,
@@ -330,7 +446,10 @@ local function inspect_reaeq_bands(track, fx_idx)
       gainNorm = gain_norm,
       bwNorm = bw_norm,
       gainMinRaw = min_g,
-      gainMaxRaw = max_g
+      gainMaxRaw = max_g,
+      freqFmt = freq_fmt or "",
+      gainFmt = gain_db <= -60.0 and "-inf dB" or string.format("%.1f dB", gain_db),
+      bwFmt = string.format("%.2f oct", bw_oct)
     }
     b = b + 1
   end
@@ -398,8 +517,6 @@ local function set_reaeq_freq_hz(track, fx_idx, freq_param, target_hz, is_log_sc
 end
 
 -- Native REAPER v6.37+/v7 vst_chunk binary manipulation for ADD_REAEQ_BAND & DELETE_REAEQ_BAND.
--- Reads/writes ONLY raw ReaEQ state via TrackFX_GetNamedConfigParm / TrackFX_SetNamedConfigParm("vst_chunk")
--- so REAPER handles the <FXCHAIN> and VST wrapper headers automatically.
 local function modify_reaeq_bands_via_vst_chunk(track, fx_idx, mode, arg_type_or_idx, arg_freq_hz)
   if not string.pack or not string.unpack then
     return false, "Lua string.pack/unpack unavailable in this REAPER build."
@@ -427,7 +544,6 @@ local function modify_reaeq_bands_via_vst_chunk(track, fx_idx, mode, arg_type_or
     return false, string.format("Decoded ReaEQ vst_chunk is too small (%d bytes).", #bin)
   end
 
-  -- Primary layout check at byte offset 1: int32 version, int32 bandCount, followed by bandCount * 33-byte structs
   local count_offset = nil
   local bands_start = nil
   local band_count = nil
@@ -440,7 +556,6 @@ local function modify_reaeq_bands_via_vst_chunk(track, fx_idx, mode, arg_type_or
     band_count = primary_count
     log_scale = bin:byte(9 + 32) or 1
   else
-    -- Fallback signature scan matching expected_count + Band 0's (freqHz, linearGain = normGain0 * 4.0, bwOct)
     local b0 = live_bands[1]
     local freq_tol = math.max(1.0, b0.freqHz * 0.02)
     for pos = 5, #bin - expected_count * 33 + 1 do
@@ -473,7 +588,6 @@ local function modify_reaeq_bands_via_vst_chunk(track, fx_idx, mode, arg_type_or
     return false, "ReaEQ vst_chunk band array exceeds decoded buffer size."
   end
 
-  -- Preserve ALL header prefix bytes before bandCount and ALL footer bytes after the band array untouched
   local header_prefix = bin:sub(1, count_offset - 1)
   local footer_suffix = bin:sub(bands_end + 1)
 
@@ -509,6 +623,1072 @@ local function modify_reaeq_bands_via_vst_chunk(track, fx_idx, mode, arg_type_or
   return true, ""
 end
 
+-- ============================================================================
+-- Universal Third-Party Parametric EQ Engine (Pro-Q 4/3, Kirchhoff, Nova, F6...)
+-- ============================================================================
+
+local function parse_unit_value(fmt, unit_kind)
+  if unit_kind == "freq" then
+    return parse_formatted_freq_hz(fmt)
+  elseif unit_kind == "gain" then
+    return parse_formatted_gain_db(fmt)
+  else
+    return parse_formatted_number(fmt)
+  end
+end
+
+local function format_param_normalized_safe(track, fx_idx, param_idx, norm_val)
+  if not reaper.TrackFX_FormatParamValueNormalized then
+    return nil
+  end
+  local ok, formatted = reaper.TrackFX_FormatParamValueNormalized(track, fx_idx, param_idx, norm_val, "")
+  if ok and formatted and formatted ~= "" then
+    return formatted
+  end
+  return nil
+end
+
+-- Probe exact min/max physical range of a parameter without mutating live audio
+local function probe_param_range(track, fx_idx, param_idx, unit_kind, default_min, default_max)
+  if param_idx == nil then return default_min, default_max, false end
+  local f0 = format_param_normalized_safe(track, fx_idx, param_idx, 0.0)
+  local f1 = format_param_normalized_safe(track, fx_idx, param_idx, 1.0)
+  local v0 = parse_unit_value(f0, unit_kind)
+  local v1 = parse_unit_value(f1, unit_kind)
+  if v0 ~= nil and v1 ~= nil and math.abs(v1 - v0) > 1e-4 then
+    local lo = math.min(v0, v1)
+    local hi = math.max(v0, v1)
+    -- Guard against "-inf" distorting minGainDb display range; clamp display floor cleanly
+    if unit_kind == "gain" and lo < -48.0 then lo = -36.0 end
+    return lo, hi, true
+  end
+  return default_min, default_max, false
+end
+
+-- Glitch-free 14-iteration binary search solver using TrackFX_FormatParamValueNormalized.
+-- Never calls TrackFX_SetParam during search, so live audio never pops or glides through intermediate values.
+local function find_norm_for_target_value(track, fx_idx, param_idx, target_num, unit_kind, fallback_min, fallback_max)
+  local f0 = format_param_normalized_safe(track, fx_idx, param_idx, 0.0)
+  local f1 = format_param_normalized_safe(track, fx_idx, param_idx, 1.0)
+  local v0 = parse_unit_value(f0, unit_kind)
+  local v1 = parse_unit_value(f1, unit_kind)
+
+  if v0 ~= nil and v1 ~= nil and math.abs(v1 - v0) > 1e-6 then
+    local ascending = (v1 > v0)
+    local lo_val = ascending and v0 or v1
+    local hi_val = ascending and v1 or v0
+    local clamped = math.max(lo_val, math.min(hi_val, target_num))
+
+    if math.abs(clamped - v0) <= 1e-5 then return 0.0 end
+    if math.abs(clamped - v1) <= 1e-5 then return 1.0 end
+
+    local lo_n, hi_n = 0.0, 1.0
+    local best_n = 0.5
+    local best_err = math.huge
+    local tol = (unit_kind == "freq") and math.max(0.05, math.abs(clamped) * 0.0008)
+        or ((unit_kind == "gain") and 0.02 or math.max(0.002, math.abs(clamped) * 0.001))
+
+    for _ = 1, 14 do
+      local mid_n = (lo_n + hi_n) * 0.5
+      local fm = format_param_normalized_safe(track, fx_idx, param_idx, mid_n)
+      local vm = parse_unit_value(fm, unit_kind)
+      if vm == nil then break end
+
+      local err = math.abs(vm - clamped)
+      if err < best_err then
+        best_err = err
+        best_n = mid_n
+      end
+      if err <= tol then
+        return mid_n
+      end
+
+      if ascending then
+        if vm < clamped then lo_n = mid_n else hi_n = mid_n end
+      else
+        if vm > clamped then lo_n = mid_n else hi_n = mid_n end
+      end
+    end
+    return math.max(0.0, math.min(1.0, best_n))
+  end
+
+  -- Fallback if plugin does not implement TrackFX_FormatParamValueNormalized
+  if unit_kind == "freq" then
+    local mn = math.max(1.0, fallback_min or 20.0)
+    local mx = math.max(mn + 1.0, fallback_max or 20000.0)
+    local c = math.max(mn, math.min(mx, target_num))
+    return math.max(0.0, math.min(1.0, math.log(c / mn) / math.log(mx / mn)))
+  elseif unit_kind == "gain" then
+    local mn = fallback_min or -24.0
+    local mx = fallback_max or 24.0
+    local c = math.max(mn, math.min(mx, target_num))
+    return math.max(0.0, math.min(1.0, (c - mn) / math.max(1e-6, mx - mn)))
+  else
+    local mn = math.max(0.025, fallback_min or 0.1)
+    local mx = math.max(mn + 0.1, fallback_max or 18.0)
+    local c = math.max(mn, math.min(mx, target_num))
+    return math.max(0.0, math.min(1.0, math.log(c / mn) / math.log(mx / mn)))
+  end
+end
+
+-- Sample discrete shape/type values for a band's Shape param via TrackFX_FormatParamValueNormalized
+local function discover_shape_options(track, fx_idx, fx_name, shape_param)
+  if shape_param == nil then return {} end
+  local _, p_name = reaper.TrackFX_GetParamName(track, fx_idx, shape_param, "")
+  local norm_p_key = (p_name or ""):gsub("%d+", "#")
+  local cache_key = (fx_name or "") .. "|" .. norm_p_key
+  if shape_options_cache[cache_key] then
+    return shape_options_cache[cache_key]
+  end
+
+  local samples = {}
+  local steps = 32
+  for k = 0, steps do
+    local n = k / steps
+    local lbl = format_param_normalized_safe(track, fx_idx, shape_param, n)
+    if lbl and lbl ~= "" then
+      lbl = lbl:gsub("^%s+", ""):gsub("%s+$", "")
+      if lbl ~= "" then
+        samples[#samples + 1] = { norm = n, label = lbl }
+      end
+    end
+  end
+
+  if #samples == 0 then
+    return {}
+  end
+
+  -- Collapse contiguous plateaus of identical labels and pick the midpoint norm of each plateau
+  local options = {}
+  local seen_labels = {}
+  local i = 1
+  while i <= #samples do
+    local cur_label = samples[i].label
+    local j = i
+    while j + 1 <= #samples and samples[j + 1].label == cur_label do
+      j = j + 1
+    end
+    local mid_norm = (samples[i].norm + samples[j].norm) * 0.5
+    local lower_lbl = cur_label:lower()
+    if not seen_labels[lower_lbl] then
+      seen_labels[lower_lbl] = true
+      options[#options + 1] = {
+        label = cur_label,
+        typeName = canonicalize_eq_shape(cur_label),
+        norm = mid_norm
+      }
+    end
+    i = j + 1
+  end
+
+  -- Guard against continuous numeric parameters accidentally treated as shapes
+  if #options > 16 or #options < 2 then
+    return {}
+  end
+
+  shape_options_cache[cache_key] = options
+  return options
+end
+
+local function is_ignored_eq_subparam(rem_lower)
+  local ignored = {
+    "dynamic", "dyn ", "dyn_", "thresh", "ratio", "attack", "release", "knee",
+    "spectral", "solo", "stereo", "placement", "speaker", "sidechain", "external",
+    "trigger", "pan", "phase", "invert", "output", "master", "global", "makeup",
+    "character", "auto", "listen", "midi", "learn", "range", "channel", "mid/side",
+    "m/s", "wet", "dry", "mix", "delay", "drive", "sat", "harm"
+  }
+  for _, kw in ipairs(ignored) do
+    if rem_lower:find(kw, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+local function extract_band_slot_and_remainder(param_name)
+  if not param_name or param_name == "" then return nil, nil, nil end
+  local trimmed = param_name:gsub("^%s+", ""):gsub("%s+$", "")
+  local lower = trimmed:lower()
+
+  -- Pattern 1: "Band 1 Frequency", "Band 01 Gain", "Filter 2 Q", "Eq 3 Freq", "Section 1 Freq"
+  local num, rem = lower:match("^[%a]*%s*band%s*(%d+)%s*[%-%:_/]*%s*(.+)$")
+  if num and rem then return tonumber(num), rem, nil end
+
+  num, rem = lower:match("^filter%s*(%d+)%s*[%-%:_/]*%s*(.+)$")
+  if num and rem then return tonumber(num), rem, nil end
+
+  num, rem = lower:match("^eq%s*(%d+)%s*[%-%:_/]*%s*(.+)$")
+  if num and rem then return tonumber(num), rem, nil end
+
+  -- Pattern 2: "B1 Freq", "F1 Gain", "P1 Freq", "Band1 Freq"
+  num, rem = lower:match("^[bfp](%d+)%s*[%-%:_/]+%s*(.+)$")
+  if num and rem then return tonumber(num), rem, nil end
+  num, rem = lower:match("^[bfp](%d+)%s+(.+)$")
+  if num and rem then return tonumber(num), rem, nil end
+
+  -- Pattern 3: "1-Freq", "1: Freq", "01 Freq"
+  num, rem = lower:match("^(%d+)%s*[%-%:_/]+%s*(.+)$")
+  if num and rem then return tonumber(num), rem, nil end
+
+  -- Pattern 4: "Freq 1", "Gain 1", "Q 1", "Shape 1"
+  local head, tail_num = lower:match("^([%a%s]+?)%s+(%d+)$")
+  if head and tail_num then
+    local n_val = tonumber(tail_num)
+    if n_val and n_val >= 1 and n_val <= 32 then
+      return n_val, head, nil
+    end
+  end
+
+  -- Pattern 5: Named fixed bands without digits (e.g., "Low Cut Freq", "Low Shelf Gain", "Low Mid Freq", "High Shelf Freq")
+  local named_slots = {
+    { "high pass", 101, "high_pass" },
+    { "high-pass", 101, "high_pass" },
+    { "low cut",   101, "high_pass" },
+    { "hpf",       101, "high_pass" },
+    { "low shelf", 102, "low_shelf" },
+    { "low-shelf", 102, "low_shelf" },
+    { "low mid",   103, "band" },
+    { "low-mid",   103, "band" },
+    { "lmf",       103, "band" },
+    { "mid",       104, "band" },
+    { "high mid",  105, "band" },
+    { "high-mid",  105, "band" },
+    { "hmf",       105, "band" },
+    { "high shelf",106, "high_shelf" },
+    { "high-shelf",106, "high_shelf" },
+    { "low pass",  107, "low_pass" },
+    { "low-pass",  107, "low_pass" },
+    { "high cut",  107, "low_pass" },
+    { "lpf",       107, "low_pass" },
+    { "low ",      102, "low_shelf" },
+    { "high ",     106, "high_shelf" }
+  }
+  for _, entry in ipairs(named_slots) do
+    local prefix = entry[1]
+    local idx = lower:find(prefix, 1, true)
+    if idx == 1 then
+      local after = lower:sub(#prefix + 1):gsub("^[%s%-%:_/]+", "")
+      if after ~= "" then
+        return entry[2], after, entry[3]
+      end
+    end
+  end
+
+  return nil, nil, nil
+end
+
+local function is_known_eq_plugin_name(fx_name)
+  local lower = tostring(fx_name or ""):lower()
+  local kws = {
+    "pro-q", "pro q", "kirchhoff", "nova", "waves f6", "f6", "equilibrium",
+    "crave", "q10", "q8", "q6", "q4", "q3", "q2", "ssl", "api 550", "api 560",
+    "neve", "pultec", "eq", "equalizer", "equaliser", "filter"
+  }
+  for _, kw in ipairs(kws) do
+    if lower:find(kw, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+-- Scan ALL parameters of a non-ReaEQ FX to build its structured band map.
+-- Returns nil if the plugin is not a parametric EQ.
+local function scan_generic_eq_structure(track, fx_idx, fx_name)
+  local num_params = reaper.TrackFX_GetNumParams(track, fx_idx) or 0
+  if num_params < 3 then return nil end
+
+  local slots_map = {}
+  local slot_order = {}
+
+  for p = 0, num_params - 1 do
+    local _, p_name = reaper.TrackFX_GetParamName(track, fx_idx, p, "")
+    if p_name and p_name ~= "" then
+      local slot_num, rem, implied_type = extract_band_slot_and_remainder(p_name)
+      if slot_num and rem and rem ~= "" and slot_num >= 0 and slot_num <= 120 then
+        local rem_clean = rem:gsub("^%s+", ""):gsub("%s+$", "")
+        if not is_ignored_eq_subparam(rem_clean) then
+          local entry = slots_map[slot_num]
+          if not entry then
+            entry = {
+              rawSlot = slot_num,
+              impliedType = implied_type,
+              enableInvert = false,
+              qPriority = 0
+            }
+            slots_map[slot_num] = entry
+            slot_order[#slot_order + 1] = slot_num
+          elseif implied_type and not entry.impliedType then
+            entry.impliedType = implied_type
+          end
+
+          -- Classify parameter role cleanly with priority ordering
+          if rem_clean == "used" or rem_clean == "in use" or rem_clean == "band used" then
+            if entry.usedParam == nil then entry.usedParam = p end
+          elseif rem_clean == "active" or rem_clean == "band active" then
+            if entry.activeParam == nil then entry.activeParam = p end
+          elseif rem_clean == "enabled" or rem_clean == "enable" or rem_clean == "on" or rem_clean == "on/off"
+              or rem_clean == "band on" or rem_clean == "power" or rem_clean == "band enabled" then
+            if entry.enableParam == nil then
+              entry.enableParam = p
+              entry.enableInvert = false
+            end
+          elseif rem_clean == "bypass" or rem_clean == "bypassed" or rem_clean == "band bypass" then
+            if entry.enableParam == nil then
+              entry.enableParam = p
+              entry.enableInvert = true
+            end
+          elseif rem_clean == "frequency" or rem_clean == "freq" or rem_clean == "hz"
+              or rem_clean == "center freq" or rem_clean == "cutoff" or rem_clean == "fc"
+              or rem_clean:find("freq", 1, true) then
+            if entry.freqParam == nil or rem_clean == "frequency" or rem_clean == "freq" then
+              entry.freqParam = p
+            end
+          elseif rem_clean == "gain" or rem_clean == "level" or rem_clean == "db"
+              or rem_clean == "band gain" or rem_clean == "boost" then
+            if entry.gainParam == nil or rem_clean == "gain" then
+              entry.gainParam = p
+            end
+          elseif rem_clean == "q" or rem_clean == "q factor" or rem_clean == "q-factor"
+              or rem_clean == "bw" or rem_clean == "bandwidth" or rem_clean == "width"
+              or rem_clean == "resonance" then
+            if entry.qPriority < 2 then
+              entry.qParam = p
+              entry.qPriority = 2
+            end
+          elseif rem_clean == "slope" then
+            if entry.qPriority < 1 then
+              entry.qParam = p
+              entry.qPriority = 1
+            end
+          elseif rem_clean == "shape" or rem_clean == "type" or rem_clean == "filter type"
+              or rem_clean == "filter shape" or rem_clean == "filter" or rem_clean == "curve"
+              or rem_clean == "mode" then
+            if entry.shapeParam == nil or rem_clean == "shape" or rem_clean == "type" then
+              entry.shapeParam = p
+            end
+          end
+        end
+      end
+    end
+  end
+
+  table.sort(slot_order)
+
+  local all_slots = {}
+  local has_used_param = false
+  for _, raw_s in ipairs(slot_order) do
+    local s = slots_map[raw_s]
+    if s.freqParam ~= nil then
+      if s.activeParam ~= nil then
+        if s.enableParam == nil then
+          s.enableParam = s.activeParam
+          s.enableInvert = false
+        elseif s.usedParam == nil then
+          s.usedParam = s.activeParam
+        end
+      end
+      if s.usedParam ~= nil then has_used_param = true end
+      all_slots[#all_slots + 1] = s
+    end
+  end
+
+  -- Normalize slot numbers: keep true 1-based band numbers for numbered bands; normalize 100+ named bands to 1..N
+  for idx, s in ipairs(all_slots) do
+    if s.rawSlot >= 100 or s.rawSlot == 0 then
+      s.slot = idx
+    else
+      s.slot = s.rawSlot
+    end
+  end
+
+  local known_eq = is_known_eq_plugin_name(fx_name)
+  if #all_slots < 2 and not (known_eq and #all_slots >= 1) then
+    return nil
+  end
+
+  local is_pro_q = tostring(fx_name or ""):lower():find("pro%-q") ~= nil
+      or tostring(fx_name or ""):lower():find("pro q", 1, true) ~= nil
+  local def_min_f = is_pro_q and 10.0 or 20.0
+  local def_max_f = is_pro_q and 30000.0 or 20000.0
+  local def_min_g = is_pro_q and -30.0 or -24.0
+  local def_max_g = is_pro_q and 30.0 or 24.0
+
+  local first_slot = all_slots[1]
+  local min_freq, max_freq = probe_param_range(track, fx_idx, first_slot.freqParam, "freq", def_min_f, def_max_f)
+  local first_gain_slot = nil
+  local first_q_slot = nil
+  for _, s in ipairs(all_slots) do
+    if not first_gain_slot and s.gainParam ~= nil then first_gain_slot = s end
+    if not first_q_slot and s.qParam ~= nil then first_q_slot = s end
+  end
+  local min_gain, max_gain = probe_param_range(
+    track, fx_idx, first_gain_slot and first_gain_slot.gainParam or nil, "gain", def_min_g, def_max_g
+  )
+
+  -- Detect qMode ("oct" vs "q") from formatted Q/BW value
+  local q_mode = "q"
+  if first_q_slot and first_q_slot.qParam ~= nil then
+    local _, q_fmt_cur = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, first_q_slot.qParam, "")
+    local q_fmt_mid = format_param_normalized_safe(track, fx_idx, first_q_slot.qParam, 0.5) or ""
+    local combined_q = (tostring(q_fmt_cur or "") .. " " .. tostring(q_fmt_mid)):lower()
+    if combined_q:find("oct", 1, true) then
+      q_mode = "oct"
+    end
+  end
+
+  return {
+    slots = all_slots,
+    hasUsedParam = has_used_param,
+    qMode = q_mode,
+    minFreqHz = min_freq,
+    maxFreqHz = max_freq,
+    minGainDb = min_gain,
+    maxGainDb = max_gain,
+    maxBands = #all_slots
+  }
+end
+
+local function inspect_generic_eq(track, fx_idx, fx_name)
+  local struct = scan_generic_eq_structure(track, fx_idx, fx_name)
+  if not struct then return nil end
+
+  local active_bands = {}
+  local has_any_enable = false
+  local disabled_count = 0
+
+  for _, s in ipairs(struct.slots) do
+    local is_used = true
+    if s.usedParam ~= nil then
+      local u_val = reaper.TrackFX_GetParamNormalized(track, fx_idx, s.usedParam) or 0.0
+      is_used = (u_val >= 0.5)
+    end
+
+    local is_enabled = true
+    if s.enableParam ~= nil then
+      has_any_enable = true
+      local e_val = reaper.TrackFX_GetParamNormalized(track, fx_idx, s.enableParam) or 1.0
+      if s.enableInvert then
+        is_enabled = (e_val < 0.5)
+      else
+        is_enabled = (e_val >= 0.5)
+      end
+      if not is_enabled then disabled_count = disabled_count + 1 end
+    end
+
+    if is_used then
+      local _, freq_fmt = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.freqParam, "")
+      local freq_norm = reaper.TrackFX_GetParamNormalized(track, fx_idx, s.freqParam) or 0.5
+      local freq_hz = parse_formatted_freq_hz(freq_fmt)
+      if not freq_hz then
+        freq_hz = struct.minFreqHz * ((struct.maxFreqHz / math.max(1.0, struct.minFreqHz)) ^ freq_norm)
+      end
+
+      local gain_db = 0.0
+      local gain_norm = 0.5
+      local gain_fmt = "0.0 dB"
+      if s.gainParam ~= nil then
+        local _, gf = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.gainParam, "")
+        gain_fmt = gf or ""
+        gain_norm = reaper.TrackFX_GetParamNormalized(track, fx_idx, s.gainParam) or 0.5
+        gain_db = parse_formatted_gain_db(gain_fmt)
+            or (struct.minGainDb + gain_norm * (struct.maxGainDb - struct.minGainDb))
+      end
+
+      local q_val = 1.0
+      local q_norm = 0.5
+      local q_fmt = struct.qMode == "oct" and "1.00 oct" or "1.00"
+      if s.qParam ~= nil then
+        local _, qf = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.qParam, "")
+        q_fmt = qf or ""
+        q_norm = reaper.TrackFX_GetParamNormalized(track, fx_idx, s.qParam) or 0.5
+        q_val = parse_formatted_number(q_fmt) or (0.1 * (180.0 ^ q_norm))
+        if q_val < 0.025 then q_val = 0.025 end
+      end
+
+      local raw_type_label = ""
+      local type_name = s.impliedType or "band"
+      local shape_opts = {}
+      if s.shapeParam ~= nil then
+        local _, sf = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.shapeParam, "")
+        raw_type_label = (sf or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if raw_type_label ~= "" then
+          type_name = canonicalize_eq_shape(raw_type_label)
+        end
+        shape_opts = discover_shape_options(track, fx_idx, fx_name, s.shapeParam)
+      end
+
+      local b_idx = #active_bands
+      active_bands[b_idx + 1] = {
+        idx = b_idx,
+        slot = s.slot,
+        enabled = is_enabled,
+        typeName = type_name,
+        rawTypeLabel = raw_type_label,
+        shapeOptions = shape_opts,
+        freqHz = freq_hz,
+        gainDb = gain_db,
+        qOrBw = q_val,
+        freqNorm = freq_norm,
+        gainNorm = gain_norm,
+        qNorm = q_norm,
+        freqParam = s.freqParam,
+        gainParam = s.gainParam,
+        qParam = s.qParam,
+        enableParam = s.enableParam,
+        enableInvert = s.enableInvert,
+        usedParam = s.usedParam,
+        shapeParam = s.shapeParam,
+        freqFmt = freq_fmt or "",
+        gainFmt = gain_fmt or "",
+        qFmt = q_fmt or ""
+      }
+    end
+  end
+
+  local can_add = false
+  local can_delete = false
+  if struct.hasUsedParam then
+    can_add = (#active_bands < struct.maxBands)
+    can_delete = (#active_bands > 0)
+  elseif has_any_enable then
+    can_add = (disabled_count > 0)
+    can_delete = false
+  end
+
+  return {
+    engine = "generic_eq",
+    qMode = struct.qMode,
+    minFreqHz = struct.minFreqHz,
+    maxFreqHz = struct.maxFreqHz,
+    minGainDb = struct.minGainDb,
+    maxGainDb = struct.maxGainDb,
+    canAddBand = can_add,
+    canDeleteBand = can_delete,
+    maxBands = struct.maxBands,
+    bands = active_bands,
+    struct = struct
+  }
+end
+
+local function find_generic_slot(struct, slot_idx)
+  if not struct or not struct.slots then return nil end
+  for _, s in ipairs(struct.slots) do
+    if s.slot == slot_idx then return s end
+  end
+  return nil
+end
+
+local function publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq)
+  local _, f_fmt = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.freqParam, "")
+  local act_hz = parse_formatted_freq_hz(f_fmt) or 1000.0
+
+  local act_db = 0.0
+  local g_fmt = "0.0 dB"
+  if s.gainParam ~= nil then
+    local _, gf = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.gainParam, "")
+    g_fmt = gf or ""
+    act_db = parse_formatted_gain_db(g_fmt) or 0.0
+  end
+
+  local act_q = 1.0
+  local q_fmt = struct.qMode == "oct" and "1.00 oct" or "1.00"
+  if s.qParam ~= nil then
+    local _, qf = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.qParam, "")
+    q_fmt = qf or ""
+    act_q = parse_formatted_number(q_fmt) or 1.0
+  end
+
+  local raw_lbl = ""
+  local t_name = s.impliedType or "band"
+  if s.shapeParam ~= nil then
+    local _, sf = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.shapeParam, "")
+    raw_lbl = (sf or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if raw_lbl ~= "" then
+      t_name = canonicalize_eq_shape(raw_lbl)
+    end
+  end
+
+  local is_en = true
+  if s.enableParam ~= nil then
+    local ev = reaper.TrackFX_GetParamNormalized(track, fx_idx, s.enableParam) or 1.0
+    is_en = s.enableInvert and (ev < 0.5) or (ev >= 0.5)
+  end
+
+  local ack = string.format(
+    "{\"ts\":%d,\"seq\":%s,\"ti\":%d,\"fi\":%d,\"bi\":%d,\"slot\":%d,\"freqHz\":%.3f,\"gainDb\":%.3f,\"bwOct\":%.3f,\"qOrBw\":%.3f,\"typeName\":%s,\"rawTypeLabel\":%s,\"enabled\":%s,\"ff\":%s,\"gf\":%s,\"bf\":%s,\"qf\":%s}",
+    now_ms(),
+    json_str(seq or ""),
+    track_idx,
+    fx_idx,
+    s.slot - 1,
+    s.slot,
+    act_hz,
+    act_db,
+    act_q,
+    act_q,
+    json_str(t_name),
+    json_str(raw_lbl),
+    is_en and "true" or "false",
+    json_str(f_fmt or ""),
+    json_str(g_fmt or ""),
+    json_str(q_fmt or ""),
+    json_str(q_fmt or "")
+  )
+  reaper.SetExtState(SECTION, FX_PARAM_ACK_KEY, ack, false)
+end
+
+local function serialize_shape_options(opts)
+  if not opts or #opts == 0 then return "[]" end
+  local arr = {}
+  for _, o in ipairs(opts) do
+    arr[#arr + 1] = string.format(
+      "{\"label\":%s,\"typeName\":%s,\"norm\":%.6f}",
+      json_str(o.label),
+      json_str(o.typeName),
+      o.norm
+    )
+  end
+  return "[" .. table.concat(arr, ",") .. "]"
+end
+
+local function serialize_eq_info_json(eq_obj)
+  if not eq_obj then return "null" end
+  local b_arr = {}
+  for _, b in ipairs(eq_obj.bands) do
+    b_arr[#b_arr + 1] = string.format(
+      "{\"idx\":%d,\"slot\":%d,\"enabled\":%s,\"typeName\":%s,\"rawTypeLabel\":%s,\"shapeOptions\":%s,\"freqHz\":%.3f,\"gainDb\":%.3f,\"qOrBw\":%.3f,\"freqParam\":%d,\"gainParam\":%s,\"qParam\":%s,\"enableParam\":%s,\"usedParam\":%s,\"shapeParam\":%s,\"freqNorm\":%.6f,\"gainNorm\":%.6f,\"qNorm\":%.6f,\"freqFmt\":%s,\"gainFmt\":%s,\"qFmt\":%s}",
+      b.idx,
+      b.slot,
+      b.enabled and "true" or "false",
+      json_str(b.typeName),
+      json_str(b.rawTypeLabel or ""),
+      serialize_shape_options(b.shapeOptions),
+      b.freqHz,
+      b.gainDb,
+      b.qOrBw,
+      b.freqParam,
+      b.gainParam ~= nil and tostring(b.gainParam) or "null",
+      b.qParam ~= nil and tostring(b.qParam) or "null",
+      b.enableParam ~= nil and tostring(b.enableParam) or "null",
+      b.usedParam ~= nil and tostring(b.usedParam) or "null",
+      b.shapeParam ~= nil and tostring(b.shapeParam) or "null",
+      b.freqNorm or 0.5,
+      b.gainNorm or 0.5,
+      b.qNorm or 0.5,
+      json_str(b.freqFmt or ""),
+      json_str(b.gainFmt or ""),
+      json_str(b.qFmt or "")
+    )
+  end
+  return string.format(
+    "{\"engine\":%s,\"qMode\":%s,\"minFreqHz\":%.2f,\"maxFreqHz\":%.2f,\"minGainDb\":%.2f,\"maxGainDb\":%.2f,\"canAddBand\":%s,\"canDeleteBand\":%s,\"maxBands\":%d,\"bands\":[%s]}",
+    json_str(eq_obj.engine),
+    json_str(eq_obj.qMode),
+    eq_obj.minFreqHz,
+    eq_obj.maxFreqHz,
+    eq_obj.minGainDb,
+    eq_obj.maxGainDb,
+    eq_obj.canAddBand and "true" or "false",
+    eq_obj.canDeleteBand and "true" or "false",
+    eq_obj.maxBands,
+    table.concat(b_arr, ",")
+  )
+end
+
+-- ============================================================================
+-- Automatic Installed Plugin Scanner (REAPER v7 EnumInstalledFX + v6 .ini)
+-- ============================================================================
+
+local PLUGIN_FILE_EXTENSIONS = {
+  ".jsfx-inc", ".component", ".vst3", ".clap", ".jsfx", ".dll", ".lv2", ".vst", ".so", ".au"
+}
+
+local function looks_like_disk_path(s)
+  if not s or s == "" then return false end
+  if s:find("\\", 1, true) then return true end
+  if s:match("^[A-Za-z]:") then return true end
+  if s:sub(1, 1) == "/" then return true end
+  local sl = s:lower()
+  for _, ext in ipairs(PLUGIN_FILE_EXTENSIONS) do
+    if sl:sub(-#ext) == ext then return true end
+  end
+  return false
+end
+
+local function is_non_vendor_tag(tag_lower)
+  if tag_lower == "x86" or tag_lower == "x64" or tag_lower == "64-bit" or tag_lower == "32-bit"
+      or tag_lower == "64bit" or tag_lower == "32bit" or tag_lower == "mono" or tag_lower == "stereo"
+      or tag_lower == "sc" or tag_lower == "sidechain" then
+    return true
+  end
+  if tag_lower:match("^%d+%s*out$") then return true end
+  if tag_lower:match("^%d+%s*in,%s*%d+%s*out$") then return true end
+  if tag_lower:match("^%d+%s*ch$") or tag_lower:match("^%d+%-%>%d+") then return true end
+  return false
+end
+
+local function strip_plugin_extension(str)
+  local s = str
+  local changed = true
+  while changed do
+    changed = false
+    local sl = s:lower()
+    for _, ext in ipairs(PLUGIN_FILE_EXTENSIONS) do
+      if #sl > #ext and sl:sub(-#ext) == ext then
+        s = s:sub(1, #s - #ext)
+        changed = true
+        break
+      end
+    end
+  end
+  return s:gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+local function strip_directory_paths(str)
+  local s = str
+  -- 1. Strip Windows backslash paths (take final segment after last '\')
+  local last_bs = s:match("^.*()\\")
+  if last_bs then
+    s = s:sub(last_bs + 1)
+  end
+  -- 2. Strip POSIX / JSFX folder paths (any '/' NOT surrounded by spaces; preserves "EQ / Filter")
+  local last_dir_slash = nil
+  local len = #s
+  for i = 1, len do
+    if s:sub(i, i) == "/" then
+      local prev_ch = (i > 1) and s:sub(i - 1, i - 1) or ""
+      local next_ch = (i < len) and s:sub(i + 1, i + 1) or ""
+      if not (prev_ch == " " and next_ch == " ") then
+        last_dir_slash = i
+      end
+    end
+  end
+  if last_dir_slash then
+    local after = s:sub(last_dir_slash + 1)
+    if after ~= "" then
+      s = after
+    end
+  end
+  return s:gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+local function detect_format_from_string(s)
+  local sl = tostring(s or ""):lower()
+  if sl:find("^vst3i?:") or sl:find("%.vst3") then return "VST3" end
+  if sl:find("^clapi?:") or sl:find("%.clap") then return "CLAP" end
+  if sl:find("^js:") or sl:find("%.jsfx") then return "JS" end
+  if sl:find("^aui?:") or sl:find("%.component") or sl:find("%.au$") then return "AU" end
+  if sl:find("^lv2i?:") or sl:find("%.lv2") then return "LV2" end
+  if sl:find("^dxi?:") then return "DX" end
+  if sl:find("^vsti?:") or sl:find("%.dll") or sl:find("%.vst$") then return "VST" end
+  return nil
+end
+
+local function clean_plugin_display_name(raw_name, fallback_ident)
+  local source = tostring(raw_name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if source == "" then
+    source = tostring(fallback_ident or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  end
+  if source == "" then return nil, "", "VST" end
+
+  -- 1. Detect & strip leading format prefix into fmt_tag
+  local fmt_tag = nil
+  local rest = source
+  local prefix, after = source:match("^([%w]+):%s*(.+)$")
+  if prefix and after then
+    local pu = prefix:upper()
+    if pu == "VST3" or pu == "VST3I" then
+      fmt_tag = "VST3"
+      rest = after
+    elseif pu == "VST" or pu == "VSTI" then
+      fmt_tag = "VST"
+      rest = after
+    elseif pu == "CLAP" or pu == "CLAPI" then
+      fmt_tag = "CLAP"
+      rest = after
+    elseif pu == "JS" then
+      fmt_tag = "JS"
+      rest = after
+    elseif pu == "AU" or pu == "AUI" then
+      fmt_tag = "AU"
+      rest = after
+    elseif pu == "LV2" or pu == "LV2I" then
+      fmt_tag = "LV2"
+      rest = after
+    elseif pu == "DX" or pu == "DXI" then
+      fmt_tag = "DX"
+      rest = after
+    end
+  end
+  if not fmt_tag then
+    fmt_tag = detect_format_from_string(source) or detect_format_from_string(fallback_ident) or "VST"
+  end
+
+  -- 2. Strip Windows & POSIX directory paths (preserving spaced " / ")
+  rest = strip_directory_paths(rest)
+
+  -- 3. Strip trailing file extensions
+  rest = strip_plugin_extension(rest)
+
+  -- 4. Extract vendor in trailing parentheses, ignoring non-vendor tags
+  local display_name = rest
+  local vendor = ""
+  local working = rest
+  while true do
+    local base_part, paren_part = working:match("^(.-)%s*%(([^%(%)]+)%)%s*$")
+    if base_part and base_part ~= "" and paren_part and paren_part ~= "" then
+      local pl = paren_part:gsub("^%s+", ""):gsub("%s+$", ""):lower()
+      if is_non_vendor_tag(pl) then
+        working = base_part:gsub("%s+$", "")
+      else
+        if vendor == "" then
+          vendor = paren_part:gsub("^%s+", ""):gsub("%s+$", "")
+          working = base_part:gsub("%s+$", "")
+        end
+        break
+      end
+    else
+      break
+    end
+  end
+
+  -- Re-strip any extension uncovered after removing trailing tags/vendor
+  display_name = strip_plugin_extension(working)
+  if display_name == "" then
+    display_name = strip_plugin_extension(strip_directory_paths(rest))
+  end
+  if display_name == "" then return nil, "", fmt_tag end
+  if vendor == "" and fmt_tag == "JS" then vendor = "JSFX" end
+
+  return display_name, vendor, fmt_tag
+end
+
+local function parse_installed_fx_meta(disp_name, raw_ident)
+  local dn = tostring(disp_name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  local id_raw = tostring(raw_ident or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if dn == "" and id_raw == "" then return nil end
+
+  -- Auto-heal if caller/REAPER returned path in first slot and display name in second slot
+  if looks_like_disk_path(dn) and id_raw ~= "" and not looks_like_disk_path(id_raw) then
+    dn, id_raw = id_raw, dn
+  end
+
+  local clean_name, vendor, fmt_tag = clean_plugin_display_name(dn, id_raw)
+  if not clean_name or clean_name == "" then return nil end
+
+  -- Store exact REAPER-loadable identifier in id (prefer ident) and keep full dispName as alt fallback
+  local load_id = (id_raw ~= "") and id_raw or dn
+  local alt_id = (dn ~= "" and dn ~= load_id) and dn or nil
+  if fmt_tag == "JS" and not load_id:lower():find("^js:") then
+    if id_raw ~= "" then
+      load_id = "JS:" .. id_raw
+    elseif dn ~= "" then
+      load_id = "JS:" .. dn
+    end
+  end
+
+  return {
+    id = load_id,
+    alt = alt_id,
+    n = clean_name,
+    v = vendor,
+    t = fmt_tag,
+    nl = clean_name:lower(),
+    vl = vendor:lower()
+  }
+end
+
+local function scan_ini_fallback_catalog()
+  local res_path = reaper.GetResourcePath() or ""
+  local sep = package.config:sub(1, 1)
+  local entries = {}
+
+  local function read_lines(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local lines = {}
+    for line in f:lines() do
+      lines[#lines + 1] = line
+    end
+    f:close()
+    return lines
+  end
+
+  -- VST / VST3 ini files
+  for _, fname in ipairs({ "reaper-vstplugins64.ini", "reaper-vstplugins.ini", "reaper-vstplugins_arm64.ini" }) do
+    local lines = read_lines(res_path .. sep .. fname)
+    if lines then
+      for _, line in ipairs(lines) do
+        local key, val = line:match("^([^=%[%]]+)=(.+)$")
+        if key and val then
+          local c1, c2 = val:find(",", 1, true)
+          if c2 then
+            local _, c3 = val:find(",", c2 + 1, true)
+            if c3 then
+              local raw_plug = val:sub(c3 + 1):gsub("!!!.*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+              if raw_plug ~= "" then
+                local is_vst3 = key:lower():find("%.vst3") ~= nil
+                local prefix = is_vst3 and "VST3: " or "VST: "
+                local meta = parse_installed_fx_meta(prefix .. raw_plug, prefix .. raw_plug)
+                if meta then entries[#entries + 1] = meta end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  -- CLAP ini files
+  for _, fname in ipairs({ "reaper-clap-win64.ini", "reaper-clap-arm64.ini", "reaper-clap-linux64.ini" }) do
+    local lines = read_lines(res_path .. sep .. fname)
+    if lines then
+      for _, line in ipairs(lines) do
+        local plug_name = line:match("^[^=]+=[^,]*,[^,]*,(.+)$")
+        if plug_name and plug_name ~= "" then
+          local meta = parse_installed_fx_meta("CLAP: " .. plug_name, "CLAP: " .. plug_name)
+          if meta then entries[#entries + 1] = meta end
+        end
+      end
+    end
+  end
+
+  -- JSFX ini
+  local js_lines = read_lines(res_path .. sep .. "reaper-jsfx.ini")
+  if js_lines then
+    for _, line in ipairs(js_lines) do
+      local ident, name = line:match("^NAME%s+\"([^\"]+)\"%s+\"([^\"]+)\"")
+      if ident and name then
+        local pref = name:lower():find("^js:") and name or ("JS: " .. name)
+        local meta = parse_installed_fx_meta(pref, ident)
+        if meta then entries[#entries + 1] = meta end
+      end
+    end
+  end
+
+  return entries
+end
+
+local function build_installed_fx_catalog(force_refresh)
+  if installed_fx_cache ~= nil and not force_refresh then
+    return installed_fx_cache, installed_fx_formats
+  end
+
+  local raw_items = {}
+  if reaper.EnumInstalledFX then
+    local idx = 0
+    while idx < 25000 do
+      -- REAPER API: boolean retval, string name, string ident = reaper.EnumInstalledFX(integer index)
+      local ok, disp_name, ident = reaper.EnumInstalledFX(idx)
+      if not ok then break end
+      local meta = parse_installed_fx_meta(disp_name, ident)
+      if meta then
+        raw_items[#raw_items + 1] = meta
+      end
+      idx = idx + 1
+    end
+  else
+    raw_items = scan_ini_fallback_catalog()
+  end
+
+  -- Deduplicate and collect available format tags
+  local dedup = {}
+  local by_id = {}
+  local seen = {}
+  local fmt_set = {}
+  for _, item in ipairs(raw_items) do
+    local key = item.t .. "|" .. item.nl .. "|" .. item.vl
+    if not seen[key] then
+      seen[key] = true
+      dedup[#dedup + 1] = item
+      by_id[item.id] = item
+      fmt_set[item.t] = true
+    end
+  end
+
+  table.sort(dedup, function(a, b)
+    if a.nl == b.nl then
+      return a.t < b.t
+    end
+    return a.nl < b.nl
+  end)
+
+  local preferred_order = { "VST3", "VST", "CLAP", "JS", "AU", "LV2", "DX" }
+  local fmts = {}
+  for _, f in ipairs(preferred_order) do
+    if fmt_set[f] then fmts[#fmts + 1] = f end
+  end
+
+  installed_fx_cache = dedup
+  installed_fx_formats = fmts
+  installed_fx_by_id = by_id
+  return installed_fx_cache, installed_fx_formats
+end
+
+local function publish_installed_fx(query, fmt_filter, page, page_size, force_refresh, seq)
+  local catalog, formats = build_installed_fx_catalog(force_refresh)
+  local q_lower = tostring(query or ""):gsub("^%s+", ""):gsub("%s+$", ""):lower()
+  local fmt_upper = tostring(fmt_filter or "ALL"):gsub("^%s+", ""):gsub("%s+$", ""):upper()
+  if fmt_upper == "" then fmt_upper = "ALL" end
+
+  page = math.max(0, math.floor(page or 0))
+  page_size = math.max(1, math.min(100, math.floor(page_size or 40)))
+
+  local filtered = {}
+  for _, item in ipairs(catalog) do
+    local fmt_ok = (fmt_upper == "ALL") or (item.t == fmt_upper)
+    if fmt_ok then
+      -- Filter strictly against clean display name and vendor (never hidden file paths)
+      if q_lower == "" or item.nl:find(q_lower, 1, true) or item.vl:find(q_lower, 1, true) then
+        filtered[#filtered + 1] = item
+      end
+    end
+  end
+
+  local total = #filtered
+  local start_i = page * page_size + 1
+  local end_i = math.min(total, start_i + page_size - 1)
+  local has_more = (end_i < total)
+
+  local items_json = {}
+  if start_i <= total then
+    for i = start_i, end_i do
+      local it = filtered[i]
+      items_json[#items_json + 1] = string.format(
+        "{\"id\":%s,\"n\":%s,\"v\":%s,\"t\":%s}",
+        json_str(it.id),
+        json_str(it.n),
+        json_str(it.v),
+        json_str(it.t)
+      )
+    end
+  end
+
+  local fmts_json = {}
+  for _, f in ipairs(formats) do
+    fmts_json[#fmts_json + 1] = json_str(f)
+  end
+
+  local payload = string.format(
+    "{\"seq\":%s,\"ts\":%d,\"total\":%d,\"catalogTotal\":%d,\"page\":%d,\"hasMore\":%s,\"formats\":[%s],\"items\":[%s]}",
+    json_str(seq or ""),
+    now_ms(),
+    total,
+    #catalog,
+    page,
+    has_more and "true" or "false",
+    table.concat(fmts_json, ","),
+    table.concat(items_json, ",")
+  )
+  reaper.SetExtState(SECTION, INSTALLED_FX_KEY, payload, false)
+end
+
+-- ============================================================================
+-- Standard Bridge Telemetry Publishers
+-- ============================================================================
+
 local function publish_fx_list(track_idx)
   local track = get_track(track_idx)
   if not track then
@@ -535,13 +1715,30 @@ local function publish_state()
   if not ts_num or ts_num <= 0 then ts_num = 4 end
   if not ts_den or ts_den <= 0 then ts_den = 4 end
 
+  -- Collect live automation modes and OS-independent exact hex colors for Master (index 0) and project tracks 1..N
+  local auto_modes = {}
+  local track_colors = {}
+  local master_tr = reaper.GetMasterTrack(0)
+  auto_modes[1] = tostring(master_tr and math.floor(reaper.GetTrackAutomationMode(master_tr) or 0) or 0)
+  track_colors[1] = json_str(get_track_hex_color(master_tr))
+  local tr_count = reaper.CountTracks(0) or 0
+  for t = 1, tr_count do
+    local tr = reaper.GetTrack(0, t - 1)
+    auto_modes[t + 1] = tostring(tr and math.floor(reaper.GetTrackAutomationMode(tr) or 0) or 0)
+    track_colors[t + 1] = json_str(get_track_hex_color(tr))
+  end
+  local gao = reaper.GetGlobalAutomationOverride and math.floor(reaper.GetGlobalAutomationOverride() or -1) or -1
+
   local hb = now_ms()
   local payload = string.format(
-    "{\"status\":\"online\",\"v\":%s,\"bpm\":%.2f,\"ts_num\":%d,\"ts_den\":%d,\"hb\":%d}",
+    "{\"status\":\"online\",\"v\":%s,\"bpm\":%.2f,\"ts_num\":%d,\"ts_den\":%d,\"gao\":%d,\"am\":[%s],\"tc\":[%s],\"hb\":%d}",
     json_str(BRIDGE_VERSION),
     bpm,
     math.floor(ts_num),
     math.floor(ts_den),
+    gao,
+    table.concat(auto_modes, ","),
+    table.concat(track_colors, ","),
     hb
   )
   reaper.SetExtState(SECTION, STATE_KEY, payload, false)
@@ -714,10 +1911,14 @@ local function publish_fx_info(track_idx, fx_idx, page, page_size, seq_tag, err_
 
   local bands_json = {}
   local reaeq_json = "null"
-  if fx_name and fx_name:lower():find("reaeq", 1, true) then
+  local eq_json = "null"
+  local is_reaeq = fx_name and fx_name:lower():find("reaeq", 1, true) ~= nil
+
+  if is_reaeq then
     local rea_bands = inspect_reaeq_bands(track, fx_idx)
     local is_log_scale = detect_reaeq_log_scale(track, fx_idx, rea_bands)
     local rea_bands_json = {}
+    local unified_bands = {}
     for _, rb in ipairs(rea_bands) do
       bands_json[#bands_json + 1] = string.format(
         "{\"b\":%d,\"t\":%d,\"tn\":%s,\"e\":%s}",
@@ -747,6 +1948,29 @@ local function publish_fx_info(track_idx, fx_idx, page, page_size, seq_tag, err_
         rb.gainMinRaw,
         rb.gainMaxRaw
       )
+      unified_bands[#unified_bands + 1] = {
+        idx = rb.idx,
+        slot = rb.slot,
+        enabled = rb.enabled,
+        typeName = rb.typeName,
+        rawTypeLabel = rb.typeName,
+        shapeOptions = {},
+        freqHz = rb.freqHz,
+        gainDb = rb.gainDb,
+        qOrBw = rb.bwOct,
+        freqParam = rb.freqParam,
+        gainParam = rb.gainParam,
+        qParam = rb.bwParam,
+        enableParam = nil,
+        usedParam = nil,
+        shapeParam = nil,
+        freqNorm = rb.freqNorm,
+        gainNorm = rb.gainNorm,
+        qNorm = rb.bwNorm,
+        freqFmt = rb.freqFmt,
+        gainFmt = rb.gainFmt,
+        qFmt = rb.bwFmt
+      }
     end
     reaeq_json = string.format(
       "{\"bandCount\":%d,\"logScale\":%s,\"bands\":[%s]}",
@@ -754,11 +1978,29 @@ local function publish_fx_info(track_idx, fx_idx, page, page_size, seq_tag, err_
       is_log_scale and "true" or "false",
       table.concat(rea_bands_json, ",")
     )
+    eq_json = serialize_eq_info_json({
+      engine = "reaeq",
+      qMode = "oct",
+      minFreqHz = 20.0,
+      maxFreqHz = 24000.0,
+      minGainDb = -24.0,
+      maxGainDb = 12.04,
+      canAddBand = (#rea_bands < 24),
+      canDeleteBand = (#rea_bands > 1),
+      maxBands = 24,
+      bands = unified_bands
+    })
+  else
+    -- Universal third-party parametric EQ discovery across ALL parameters
+    local generic_eq = inspect_generic_eq(track, fx_idx, fx_name)
+    if generic_eq then
+      eq_json = serialize_eq_info_json(generic_eq)
+    end
   end
 
   local err_json = (err_msg and err_msg ~= "") and json_str(err_msg) or "null"
   local payload = string.format(
-    "{\"ts\":%d,\"seq\":%s,\"ti\":%d,\"fi\":%d,\"n\":%s,\"en\":%s,\"pr\":%s,\"pc\":%d,\"pg\":%d,\"ps\":%d,\"wet\":%s,\"params\":[%s],\"bands\":[%s],\"reaeq\":%s,\"err\":%s}",
+    "{\"ts\":%d,\"seq\":%s,\"ti\":%d,\"fi\":%d,\"n\":%s,\"en\":%s,\"pr\":%s,\"pc\":%d,\"pg\":%d,\"ps\":%d,\"wet\":%s,\"params\":[%s],\"bands\":[%s],\"reaeq\":%s,\"eq\":%s,\"err\":%s}",
     now_ms(),
     json_str(seq_tag or ""),
     track_idx,
@@ -773,6 +2015,7 @@ local function publish_fx_info(track_idx, fx_idx, page, page_size, seq_tag, err_
     table.concat(params_json, ","),
     table.concat(bands_json, ","),
     reaeq_json,
+    eq_json,
     err_json
   )
   reaper.SetExtState(SECTION, FX_INFO_KEY, payload, false)
@@ -780,13 +2023,10 @@ end
 
 local function parse_hex_color(hex)
   if not hex then return nil end
-  local clean = hex:gsub("^#", "")
-  if #clean ~= 6 then return nil end
-  local r = tonumber(clean:sub(1, 2), 16)
-  local g = tonumber(clean:sub(3, 4), 16)
-  local b = tonumber(clean:sub(5, 6), 16)
-  if not r or not g or not b then return nil end
-  return r, g, b
+  local trimmed = tostring(hex):gsub("^%s+", ""):gsub("%s+$", ""):upper()
+  local r_hex, g_hex, b_hex = trimmed:match("^#?([0-9A-F][0-9A-F])([0-9A-F][0-9A-F])([0-9A-F][0-9A-F])$")
+  if not r_hex then return nil end
+  return tonumber(r_hex, 16), tonumber(g_hex, 16), tonumber(b_hex, 16)
 end
 
 local function split_pipes(str)
@@ -804,6 +2044,56 @@ local function split_pipes(str)
   return parts
 end
 
+local function apply_reaeq_band_values(track, track_idx, fx_idx, band_idx, freq_str, gain_str, bw_str, enabled_str, seq)
+  local base_p = band_idx * 3
+  local freq_p = base_p
+  local gain_p = base_p + 1
+  local bw_p = base_p + 2
+  local num_params = reaper.TrackFX_GetNumParams(track, fx_idx) or 0
+  if bw_p >= num_params then return end
+
+  local rea_bands = inspect_reaeq_bands(track, fx_idx)
+  local is_log = detect_reaeq_log_scale(track, fx_idx, rea_bands)
+
+  if freq_str ~= "-" and freq_str ~= "" then
+    local target_hz = tonumber(freq_str)
+    if target_hz then
+      set_reaeq_freq_hz(track, fx_idx, freq_p, target_hz, is_log)
+    end
+  end
+
+  if gain_str ~= "-" and gain_str ~= "" then
+    local target_db = tonumber(gain_str)
+    if target_db then
+      local _, min_g, max_g = reaper.TrackFX_GetParam(track, fx_idx, gain_p)
+      min_g = min_g or 0.0
+      if max_g == nil or max_g <= 0.0 then max_g = 1.0 end
+      local unity_raw = max_g / 4.0
+      local linear_amp = (target_db <= -60.0) and 0.0 or (10.0 ^ (target_db / 20.0))
+      local target_raw = math.max(min_g, math.min(max_g, linear_amp * unity_raw))
+      reaper.TrackFX_SetParam(track, fx_idx, gain_p, target_raw)
+    end
+  end
+
+  if bw_str ~= "-" and bw_str ~= "" then
+    local target_bw = tonumber(bw_str)
+    if target_bw then
+      local _, min_b, max_b = reaper.TrackFX_GetParam(track, fx_idx, bw_p)
+      min_b = min_b or 0.0
+      if max_b == nil or max_b <= 0.0 then max_b = 1.0 end
+      local target_raw_b = math.max(min_b, math.min(max_b, (target_bw / 4.0) * max_b))
+      reaper.TrackFX_SetParam(track, fx_idx, bw_p, target_raw_b)
+    end
+  end
+
+  if enabled_str and enabled_str ~= "-" and enabled_str ~= "" then
+    local en_val = (enabled_str == "1" or enabled_str:lower() == "true") and "1" or "0"
+    reaper.TrackFX_SetNamedConfigParm(track, fx_idx, "BANDENABLED" .. tostring(band_idx), en_val)
+  end
+
+  publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq)
+end
+
 local function execute_command(raw_cmd)
   local parts = split_pipes(raw_cmd)
   if #parts < 1 then return end
@@ -815,6 +2105,7 @@ local function execute_command(raw_cmd)
     TOGGLE_FX = true,
     REMOVE_FX = true,
     LIST_FX = true,
+    LIST_INSTALLED_FX = true,
     SET_TEMPO = true,
     GET_TIMELINE = true,
     SET_LOOP = true,
@@ -828,8 +2119,14 @@ local function execute_command(raw_cmd)
     ADD_REAEQ_BAND = true,
     DELETE_REAEQ_BAND = true,
     RESET_REAEQ_BAND = true,
+    SET_EQ_BAND = true,
+    ADD_EQ_BAND = true,
+    DELETE_EQ_BAND = true,
+    RESET_EQ_BAND = true,
     GET_INPUTS = true,
-    SET_TRACK_INPUT = true
+    SET_TRACK_INPUT = true,
+    SET_AUTOMODE = true,
+    SET_GLOBAL_AUTOMODE = true
   }
 
   local seq = ""
@@ -848,6 +2145,360 @@ local function execute_command(raw_cmd)
     arg_offset = 3
   end
 
+  -- === Automation Modes ===
+
+  if action == "SET_AUTOMODE" then
+    local track_idx = tonumber(parts[arg_offset])
+    local mode = tonumber(parts[arg_offset + 1])
+    local track = get_track(track_idx)
+    if track and mode ~= nil and math.floor(mode) == mode and mode >= 0 and mode <= 5 then
+      reaper.Undo_BeginBlock()
+      reaper.SetTrackAutomationMode(track, mode)
+      reaper.Undo_EndBlock("ReaMix: Set Track Automation Mode", -1)
+      publish_state()
+      publish_cmd_result(seq, true, "")
+    else
+      publish_cmd_result(seq, false, "Invalid track index or automation mode (expected 0..5).")
+    end
+    return
+  end
+
+  if action == "SET_GLOBAL_AUTOMODE" then
+    local mode = tonumber(parts[arg_offset])
+    if reaper.SetGlobalAutomationOverride and mode ~= nil and math.floor(mode) == mode and mode >= -1 and mode <= 6 then
+      reaper.Undo_BeginBlock()
+      reaper.SetGlobalAutomationOverride(mode)
+      reaper.Undo_EndBlock("ReaMix: Set Global Automation Override", -1)
+      publish_state()
+      publish_cmd_result(seq, true, "")
+    else
+      publish_cmd_result(seq, false, "Invalid global automation override mode (expected -1..6).")
+    end
+    return
+  end
+
+  -- === Automatic Installed Plugin Catalog ===
+
+  if action == "LIST_INSTALLED_FX" then
+    local query = parts[arg_offset] or ""
+    local fmt_filter = parts[arg_offset + 1] or "ALL"
+    local page = tonumber(parts[arg_offset + 2]) or 0
+    local page_size = tonumber(parts[arg_offset + 3]) or 40
+    local force_refresh = (parts[arg_offset + 4] == "1")
+    publish_installed_fx(query, fmt_filter, page, page_size, force_refresh, seq)
+    publish_cmd_result(seq, true, "")
+    return
+  end
+
+  -- === Universal Third-Party + ReaEQ Band Commands ===
+
+  if action == "SET_EQ_BAND" then
+    local track_idx = tonumber(parts[arg_offset])
+    local fx_idx = tonumber(parts[arg_offset + 1])
+    local slot_idx = tonumber(parts[arg_offset + 2])
+    local freq_str = parts[arg_offset + 3] or "-"
+    local gain_str = parts[arg_offset + 4] or "-"
+    local q_str = parts[arg_offset + 5] or "-"
+    local enabled_str = parts[arg_offset + 6] or "-"
+    local shape_norm_str = parts[arg_offset + 7] or "-"
+
+    local track = get_track(track_idx)
+    if not track or not fx_idx or not slot_idx or slot_idx < 1 then
+      publish_cmd_result(seq, false, "Invalid track/FX/slot index.")
+      return
+    end
+
+    local _, fx_name = reaper.TrackFX_GetFXName(track, fx_idx, "")
+    if fx_name and fx_name:lower():find("reaeq", 1, true) then
+      apply_reaeq_band_values(track, track_idx, fx_idx, slot_idx - 1, freq_str, gain_str, q_str, enabled_str, seq)
+      if enabled_str ~= "-" and enabled_str ~= "" then
+        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+      end
+      return
+    end
+
+    local struct = scan_generic_eq_structure(track, fx_idx, fx_name)
+    local s = find_generic_slot(struct, slot_idx)
+    if not struct or not s then
+      publish_cmd_result(seq, false, "EQ band slot not found: " .. tostring(slot_idx))
+      return
+    end
+
+    local structural_change = false
+    if freq_str ~= "-" and freq_str ~= "" and s.freqParam ~= nil then
+      local target_hz = tonumber(freq_str)
+      if target_hz then
+        local best_n = find_norm_for_target_value(
+          track, fx_idx, s.freqParam, target_hz, "freq", struct.minFreqHz, struct.maxFreqHz
+        )
+        reaper.TrackFX_SetParamNormalized(track, fx_idx, s.freqParam, best_n)
+      end
+    end
+
+    if gain_str ~= "-" and gain_str ~= "" and s.gainParam ~= nil then
+      local target_db = tonumber(gain_str)
+      if target_db then
+        local best_n = find_norm_for_target_value(
+          track, fx_idx, s.gainParam, target_db, "gain", struct.minGainDb, struct.maxGainDb
+        )
+        reaper.TrackFX_SetParamNormalized(track, fx_idx, s.gainParam, best_n)
+      end
+    end
+
+    if q_str ~= "-" and q_str ~= "" and s.qParam ~= nil then
+      local target_q = tonumber(q_str)
+      if target_q then
+        local q_min = (struct.qMode == "oct") and 0.05 or 0.025
+        local q_max = (struct.qMode == "oct") and 4.0 or 40.0
+        local best_n = find_norm_for_target_value(track, fx_idx, s.qParam, target_q, "q", q_min, q_max)
+        reaper.TrackFX_SetParamNormalized(track, fx_idx, s.qParam, best_n)
+      end
+    end
+
+    if enabled_str ~= "-" and enabled_str ~= "" and s.enableParam ~= nil then
+      local want_on = (enabled_str == "1" or enabled_str:lower() == "true")
+      local norm_en = s.enableInvert and (want_on and 0.0 or 1.0) or (want_on and 1.0 or 0.0)
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, s.enableParam, norm_en)
+      structural_change = true
+    end
+
+    if shape_norm_str ~= "-" and shape_norm_str ~= "" and s.shapeParam ~= nil then
+      local sn = tonumber(shape_norm_str)
+      if sn then
+        reaper.TrackFX_SetParamNormalized(track, fx_idx, s.shapeParam, math.max(0.0, math.min(1.0, sn)))
+        structural_change = true
+      end
+    end
+
+    publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq)
+    if structural_change then
+      publish_cmd_result(seq, true, "")
+      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+    end
+    return
+  end
+
+  if action == "ADD_EQ_BAND" then
+    local track_idx = tonumber(parts[arg_offset])
+    local fx_idx = tonumber(parts[arg_offset + 1])
+    local band_type_arg = parts[arg_offset + 2] or "band"
+    local freq_hz = tonumber(parts[arg_offset + 3]) or 1000.0
+    local track = get_track(track_idx)
+    if not track or not fx_idx then
+      publish_cmd_result(seq, false, "Invalid track or FX index.")
+      return
+    end
+
+    local _, fx_name = reaper.TrackFX_GetFXName(track, fx_idx, "")
+    if fx_name and fx_name:lower():find("reaeq", 1, true) then
+      local num_code = tonumber(band_type_arg)
+      local canonical = num_code and resolve_reaeq_type_name(nil, num_code) or band_type_arg
+      local ok, err = modify_reaeq_bands_via_vst_chunk(track, fx_idx, "ADD", canonical, freq_hz)
+      publish_cmd_result(seq, ok, err)
+      publish_fx_info(track_idx, fx_idx, 0, 32, seq, ok and "" or err)
+      return
+    end
+
+    local struct = scan_generic_eq_structure(track, fx_idx, fx_name)
+    if not struct then
+      publish_cmd_result(seq, false, "Plugin does not expose parametric EQ bands.")
+      return
+    end
+
+    local target_slot = nil
+    if struct.hasUsedParam then
+      for _, s in ipairs(struct.slots) do
+        if s.usedParam ~= nil then
+          local u = reaper.TrackFX_GetParamNormalized(track, fx_idx, s.usedParam) or 0.0
+          if u < 0.5 then
+            target_slot = s
+            break
+          end
+        end
+      end
+      if not target_slot then
+        publish_cmd_result(seq, false, "Maximum band count reached for this EQ plugin.")
+        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "Maximum band count reached.")
+        return
+      end
+    else
+      -- Fixed-band EQ fallback: enable the first currently disabled band
+      for _, s in ipairs(struct.slots) do
+        if s.enableParam ~= nil then
+          local ev = reaper.TrackFX_GetParamNormalized(track, fx_idx, s.enableParam) or 1.0
+          local is_on = s.enableInvert and (ev < 0.5) or (ev >= 0.5)
+          if not is_on then
+            target_slot = s
+            break
+          end
+        end
+      end
+      if not target_slot then
+        publish_cmd_result(seq, false, "All fixed bands on this EQ are already active.")
+        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+        return
+      end
+    end
+
+    local canonical_req = tostring(band_type_arg or "band"):lower()
+    reaper.Undo_BeginBlock()
+    if target_slot.usedParam ~= nil then
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, target_slot.usedParam, 1.0)
+    end
+    if target_slot.enableParam ~= nil then
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, target_slot.enableParam, target_slot.enableInvert and 0.0 or 1.0)
+    end
+    if target_slot.shapeParam ~= nil then
+      local opts = discover_shape_options(track, fx_idx, fx_name, target_slot.shapeParam)
+      for _, o in ipairs(opts) do
+        if o.typeName == canonical_req then
+          reaper.TrackFX_SetParamNormalized(track, fx_idx, target_slot.shapeParam, o.norm)
+          break
+        end
+      end
+    end
+    if target_slot.freqParam ~= nil then
+      local fn = find_norm_for_target_value(
+        track, fx_idx, target_slot.freqParam, freq_hz, "freq", struct.minFreqHz, struct.maxFreqHz
+      )
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, target_slot.freqParam, fn)
+    end
+    if target_slot.gainParam ~= nil then
+      local gn = find_norm_for_target_value(
+        track, fx_idx, target_slot.gainParam, 0.0, "gain", struct.minGainDb, struct.maxGainDb
+      )
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, target_slot.gainParam, gn)
+    end
+    if target_slot.qParam ~= nil then
+      local qn = find_norm_for_target_value(
+        track, fx_idx, target_slot.qParam, 1.0, "q",
+        struct.qMode == "oct" and 0.05 or 0.025,
+        struct.qMode == "oct" and 4.0 or 40.0
+      )
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, target_slot.qParam, qn)
+    end
+    reaper.Undo_EndBlock("ReaMix: Add EQ Band", -1)
+
+    publish_cmd_result(seq, true, "", string.format("\"slot\":%d", target_slot.slot))
+    publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+    return
+  end
+
+  if action == "DELETE_EQ_BAND" then
+    local track_idx = tonumber(parts[arg_offset])
+    local fx_idx = tonumber(parts[arg_offset + 1])
+    local slot_idx = tonumber(parts[arg_offset + 2])
+    local track = get_track(track_idx)
+    if not track or not fx_idx or not slot_idx or slot_idx < 1 then
+      publish_cmd_result(seq, false, "Invalid track, FX, or band slot.")
+      return
+    end
+
+    local _, fx_name = reaper.TrackFX_GetFXName(track, fx_idx, "")
+    if fx_name and fx_name:lower():find("reaeq", 1, true) then
+      local ok, err = modify_reaeq_bands_via_vst_chunk(track, fx_idx, "DELETE", slot_idx - 1, nil)
+      publish_cmd_result(seq, ok, err)
+      publish_fx_info(track_idx, fx_idx, 0, 32, seq, ok and "" or err)
+      return
+    end
+
+    local struct = scan_generic_eq_structure(track, fx_idx, fx_name)
+    local s = find_generic_slot(struct, slot_idx)
+    if not struct or not s then
+      publish_cmd_result(seq, false, "EQ band slot not found: " .. tostring(slot_idx))
+      return
+    end
+
+    if s.usedParam ~= nil then
+      reaper.Undo_BeginBlock()
+      if s.gainParam ~= nil then
+        local gn = find_norm_for_target_value(
+          track, fx_idx, s.gainParam, 0.0, "gain", struct.minGainDb, struct.maxGainDb
+        )
+        reaper.TrackFX_SetParamNormalized(track, fx_idx, s.gainParam, gn)
+      end
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, s.usedParam, 0.0)
+      reaper.Undo_EndBlock("ReaMix: Delete EQ Band", -1)
+      publish_cmd_result(seq, true, "")
+      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+    elseif s.enableParam ~= nil then
+      reaper.Undo_BeginBlock()
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, s.enableParam, s.enableInvert and 1.0 or 0.0)
+      reaper.Undo_EndBlock("ReaMix: Bypass EQ Band", -1)
+      publish_cmd_result(seq, true, "")
+      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+    else
+      publish_cmd_result(seq, false, "This EQ plugin does not support deleting bands.")
+    end
+    return
+  end
+
+  if action == "RESET_EQ_BAND" then
+    local track_idx = tonumber(parts[arg_offset])
+    local fx_idx = tonumber(parts[arg_offset + 1])
+    local slot_idx = tonumber(parts[arg_offset + 2])
+    local track = get_track(track_idx)
+    if not track or not fx_idx or not slot_idx or slot_idx < 1 then
+      publish_cmd_result(seq, false, "Invalid track, FX, or band slot.")
+      return
+    end
+
+    local _, fx_name = reaper.TrackFX_GetFXName(track, fx_idx, "")
+    if fx_name and fx_name:lower():find("reaeq", 1, true) then
+      local band_idx = slot_idx - 1
+      local freq_p = band_idx * 3
+      local gain_p = band_idx * 3 + 1
+      local bw_p = band_idx * 3 + 2
+      local num_params = reaper.TrackFX_GetNumParams(track, fx_idx) or 0
+      if bw_p < num_params then
+        local _, min_g, max_g = reaper.TrackFX_GetParam(track, fx_idx, gain_p)
+        min_g = min_g or 0.0
+        if max_g == nil or max_g <= 0.0 then max_g = 1.0 end
+        local _, min_b, max_b = reaper.TrackFX_GetParam(track, fx_idx, bw_p)
+        min_b = min_b or 0.0
+        if max_b == nil or max_b <= 0.0 then max_b = 1.0 end
+        reaper.Undo_BeginBlock()
+        reaper.TrackFX_SetParam(track, fx_idx, gain_p, math.max(min_g, math.min(max_g, max_g / 4.0)))
+        reaper.TrackFX_SetParam(track, fx_idx, bw_p, math.max(min_b, math.min(max_b, max_b / 4.0)))
+        reaper.Undo_EndBlock("ReaMix: Reset ReaEQ Band", -1)
+        publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq)
+        publish_cmd_result(seq, true, "")
+        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+      end
+      return
+    end
+
+    local struct = scan_generic_eq_structure(track, fx_idx, fx_name)
+    local s = find_generic_slot(struct, slot_idx)
+    if not struct or not s then
+      publish_cmd_result(seq, false, "EQ band slot not found.")
+      return
+    end
+
+    reaper.Undo_BeginBlock()
+    if s.gainParam ~= nil then
+      local gn = find_norm_for_target_value(
+        track, fx_idx, s.gainParam, 0.0, "gain", struct.minGainDb, struct.maxGainDb
+      )
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, s.gainParam, gn)
+    end
+    if s.qParam ~= nil then
+      local qn = find_norm_for_target_value(
+        track, fx_idx, s.qParam, 1.0, "q",
+        struct.qMode == "oct" and 0.05 or 0.025,
+        struct.qMode == "oct" and 4.0 or 40.0
+      )
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, s.qParam, qn)
+    end
+    reaper.Undo_EndBlock("ReaMix: Reset EQ Band", -1)
+    publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq)
+    publish_cmd_result(seq, true, "")
+    publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+    return
+  end
+
+  -- === Legacy ReaEQ Commands (Preserved 100% Backward Compatible) ===
+
   if action == "SET_REAEQ_BANDTYPE" then
     local track_idx = tonumber(parts[arg_offset])
     local fx_idx = tonumber(parts[arg_offset + 1])
@@ -858,7 +2509,6 @@ local function execute_command(raw_cmd)
       local target_int = canonical_type_to_reaeq_int(type_name)
       reaper.Undo_BeginBlock()
       reaper.TrackFX_SetNamedConfigParm(track, fx_idx, "BANDTYPE" .. tostring(band_idx), tostring(target_int))
-      -- Verify standard "band" via TrackFX_GetParamName; if not Band, fallback to legacy code 2
       if type_name == "band" then
         local freq_p = band_idx * 3
         local _, pname = reaper.TrackFX_GetParamName(track, fx_idx, freq_p, "")
@@ -884,49 +2534,7 @@ local function execute_command(raw_cmd)
     local bw_str = parts[arg_offset + 5] or "-"
     local track = get_track(track_idx)
     if track and fx_idx and band_idx and band_idx >= 0 then
-      local base_p = band_idx * 3
-      local freq_p = base_p
-      local gain_p = base_p + 1
-      local bw_p = base_p + 2
-      local num_params = reaper.TrackFX_GetNumParams(track, fx_idx) or 0
-      if bw_p < num_params then
-        local rea_bands = inspect_reaeq_bands(track, fx_idx)
-        local is_log = detect_reaeq_log_scale(track, fx_idx, rea_bands)
-
-        if freq_str ~= "-" and freq_str ~= "" then
-          local target_hz = tonumber(freq_str)
-          if target_hz then
-            set_reaeq_freq_hz(track, fx_idx, freq_p, target_hz, is_log)
-          end
-        end
-
-        if gain_str ~= "-" and gain_str ~= "" then
-          local target_db = tonumber(gain_str)
-          if target_db then
-            local _, min_g, max_g = reaper.TrackFX_GetParam(track, fx_idx, gain_p)
-            min_g = min_g or 0.0
-            if max_g == nil or max_g <= 0.0 then max_g = 1.0 end
-            local unity_raw = max_g / 4.0
-            local linear_amp = (target_db <= -60.0) and 0.0 or (10.0 ^ (target_db / 20.0))
-            local target_raw = math.max(min_g, math.min(max_g, linear_amp * unity_raw))
-            reaper.TrackFX_SetParam(track, fx_idx, gain_p, target_raw)
-          end
-        end
-
-        if bw_str ~= "-" and bw_str ~= "" then
-          local target_bw = tonumber(bw_str)
-          if target_bw then
-            local _, min_b, max_b = reaper.TrackFX_GetParam(track, fx_idx, bw_p)
-            min_b = min_b or 0.0
-            if max_b == nil or max_b <= 0.0 then max_b = 1.0 end
-            local target_raw_b = math.max(min_b, math.min(max_b, (target_bw / 4.0) * max_b))
-            reaper.TrackFX_SetParam(track, fx_idx, bw_p, target_raw_b)
-          end
-        end
-
-        -- Read back exact auto-scaled Gain & Bandwidth and publish ack
-        publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq)
-      end
+      apply_reaeq_band_values(track, track_idx, fx_idx, band_idx, freq_str, gain_str, bw_str, "-", seq)
     end
     return
   end
@@ -938,7 +2546,6 @@ local function execute_command(raw_cmd)
     local freq_hz = tonumber(parts[arg_offset + 3]) or 1000.0
     local track = get_track(track_idx)
     if track and fx_idx then
-      -- Accept either canonical typeName ("band", "low_shelf", ...) or legacy numeric code
       local num_code = tonumber(band_type_arg)
       local canonical = num_code and resolve_reaeq_type_name(nil, num_code) or band_type_arg
       local ok, err = modify_reaeq_bands_via_vst_chunk(track, fx_idx, "ADD", canonical, freq_hz)
@@ -983,7 +2590,6 @@ local function execute_command(raw_cmd)
         min_b = min_b or 0.0
         if max_b == nil or max_b <= 0.0 then max_b = 1.0 end
         reaper.Undo_BeginBlock()
-        -- Auto-scaled defaults: maxG / 4.0 = exact 0.0 dB; maxB / 4.0 = exact 1.00 oct
         reaper.TrackFX_SetParam(track, fx_idx, gain_p, math.max(min_g, math.min(max_g, max_g / 4.0)))
         reaper.TrackFX_SetParam(track, fx_idx, bw_p, math.max(min_b, math.min(max_b, max_b / 4.0)))
         reaper.Undo_EndBlock("ReaMix: Reset ReaEQ Band", -1)
@@ -994,6 +2600,8 @@ local function execute_command(raw_cmd)
     end
     return
   end
+
+  -- === Recording Inputs ===
 
   if action == "GET_INPUTS" then
     publish_inputs(seq)
@@ -1019,6 +2627,8 @@ local function execute_command(raw_cmd)
     end
     return
   end
+
+  -- === Timeline & Loop ===
 
   if action == "GET_TIMELINE" then
     publish_timeline()
@@ -1050,6 +2660,8 @@ local function execute_command(raw_cmd)
     publish_timeline()
     return
   end
+
+  -- === Generic FX Inspection, Params & Presets ===
 
   if action == "GET_FX_INFO" then
     local track_idx = tonumber(parts[arg_offset])
@@ -1118,6 +2730,8 @@ local function execute_command(raw_cmd)
     return
   end
 
+  -- === Track FX Chain & Track Properties ===
+
   if action == "LIST_FX" then
     local track_idx = tonumber(parts[arg_offset])
     if track_idx then
@@ -1140,20 +2754,45 @@ local function execute_command(raw_cmd)
 
   if action == "COLOR" then
     local track_idx = tonumber(parts[arg_offset])
-    local color_arg = (parts[arg_offset + 1] or ""):upper()
+    local color_arg = tostring(parts[arg_offset + 1] or ""):gsub("^%s+", ""):gsub("%s+$", ""):upper()
     local track = get_track(track_idx)
-    if track then
-      reaper.Undo_BeginBlock()
-      if color_arg == "DEFAULT" or color_arg == "0" or color_arg == "" then
-        reaper.SetMediaTrackInfo_Value(track, "I_CUSTOMCOLOR", 0)
-      else
-        local r, g, b = parse_hex_color(color_arg)
-        if r and g and b then
-          reaper.SetTrackColor(track, reaper.ColorToNative(r, g, b))
-        end
-      end
-      reaper.Undo_EndBlock("ReaMix: Set Track Color", -1)
+    if not track then
+      publish_cmd_result(seq, false, "Track not found")
+      return
     end
+
+    if color_arg == "DEFAULT" or color_arg == "0" then
+      reaper.Undo_BeginBlock()
+      reaper.SetMediaTrackInfo_Value(track, "I_CUSTOMCOLOR", 0)
+      reaper.Undo_EndBlock("ReaMix: Reset Track Color", -1)
+      publish_state()
+      publish_cmd_result(seq, true, "", "\"color\":\"\"")
+      return
+    end
+
+    if color_arg == "RANDOM" then
+      local r, g, b = pick_random_studio_rgb(track)
+      local hex_out = string.format("#%02X%02X%02X", r, g, b)
+      reaper.Undo_BeginBlock()
+      reaper.SetTrackColor(track, reaper.ColorToNative(r, g, b))
+      reaper.Undo_EndBlock("ReaMix: Set Random Track Color", -1)
+      publish_state()
+      publish_cmd_result(seq, true, "", string.format("\"color\":%s", json_str(hex_out)))
+      return
+    end
+
+    local r, g, b = parse_hex_color(color_arg)
+    if r and g and b then
+      local hex_out = string.format("#%02X%02X%02X", r, g, b)
+      reaper.Undo_BeginBlock()
+      reaper.SetTrackColor(track, reaper.ColorToNative(r, g, b))
+      reaper.Undo_EndBlock("ReaMix: Set Track Color", -1)
+      publish_state()
+      publish_cmd_result(seq, true, "", string.format("\"color\":%s", json_str(hex_out)))
+      return
+    end
+
+    publish_cmd_result(seq, false, "Invalid color value")
     return
   end
 
@@ -1162,10 +2801,39 @@ local function execute_command(raw_cmd)
     local plugin_name = parts[arg_offset + 1] or ""
     local track = get_track(track_idx)
     if track and plugin_name ~= "" then
+      local cached_meta = installed_fx_by_id[plugin_name]
       reaper.Undo_BeginBlock()
-      reaper.TrackFX_AddByName(track, plugin_name, false, -1)
-      reaper.Undo_EndBlock("ReaMix: Add FX " .. plugin_name, -1)
+      local added_idx = reaper.TrackFX_AddByName(track, plugin_name, false, -1)
+      if (added_idx == nil or added_idx < 0) and cached_meta and cached_meta.alt and cached_meta.alt ~= "" then
+        added_idx = reaper.TrackFX_AddByName(track, cached_meta.alt, false, -1)
+      end
+      if (added_idx == nil or added_idx < 0) then
+        local alt_src = (cached_meta and cached_meta.alt) or plugin_name
+        local stripped = alt_src:match("^[%w]+:%s*(.+)$")
+        if stripped and stripped ~= "" then
+          added_idx = reaper.TrackFX_AddByName(track, stripped, false, -1)
+        end
+      end
+      if (added_idx == nil or added_idx < 0) and cached_meta and cached_meta.n and cached_meta.n ~= "" then
+        added_idx = reaper.TrackFX_AddByName(track, cached_meta.n, false, -1)
+      end
+      reaper.Undo_EndBlock("ReaMix: Add FX " .. ((cached_meta and cached_meta.n) or plugin_name), -1)
       publish_fx_list(track_idx)
+      if added_idx ~= nil and added_idx >= 0 then
+        local _, added_name = reaper.TrackFX_GetFXName(track, added_idx, "")
+        local clean_added, _, _ = clean_plugin_display_name(added_name or (cached_meta and cached_meta.n) or plugin_name, plugin_name)
+        publish_cmd_result(
+          seq,
+          true,
+          "",
+          string.format("\"fxIdx\":%d,\"name\":%s", added_idx, json_str(clean_added or added_name or plugin_name))
+        )
+      else
+        local clean_err, _, _ = clean_plugin_display_name((cached_meta and cached_meta.n) or plugin_name, plugin_name)
+        publish_cmd_result(seq, false, "Could not load plugin: " .. (clean_err or plugin_name))
+      end
+    else
+      publish_cmd_result(seq, false, "Invalid track index or empty plugin name.")
     end
     return
   end

@@ -60,8 +60,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.AudioMath
 import com.reamix.remote.data.model.ReaperTrack
+import com.reamix.remote.data.model.TrackAutomationMode
 import com.reamix.remote.data.model.TrackFxItem
 import com.reamix.remote.data.model.TrackSend
+import com.reamix.remote.ui.theme.HardwareLedDot
+import com.reamix.remote.ui.theme.ImmersiveWindowEffect
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.brushedAluminumSurface
@@ -91,6 +94,7 @@ fun ChannelDetailSheet(
     onOpenBridgeSetup: () -> Unit,
     onOpenInputPicker: () -> Unit,
     onSetRecMonitor: (mode: Int) -> Unit,
+    onSelectAutomationMode: (TrackAutomationMode) -> Unit = {},
     onToggleSelect: () -> Unit,
     onRenameTrack: (String) -> Unit,
     onSelectHexColor: (String) -> Unit,
@@ -128,6 +132,7 @@ fun ChannelDetailSheet(
         contentColor = StudioColors.TextPrimary,
         dragHandle = null
     ) {
+        ImmersiveWindowEffect()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -338,6 +343,74 @@ fun ChannelDetailSheet(
                             }
                         }
                     }
+                }
+            }
+
+            // Automation Mode Section (synchronized with channel strip button, available for Master & Tracks)
+            InspectorSection(
+                title = "AUTOMATION MODE",
+                trailing = {
+                    val activeColor = AutomationColors.forTrackMode(track.automationMode)
+                    Text(
+                        text = track.automationMode.displayName.uppercase(),
+                        color = activeColor,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            ) {
+                val modes = TrackAutomationMode.entries
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    modes.chunked(3).forEach { rowModes ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowModes.forEach { mode ->
+                                val selected = track.automationMode == mode
+                                val color = AutomationColors.forTrackMode(mode)
+                                val isWrite = mode == TrackAutomationMode.WRITE
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (selected) color.copy(alpha = 0.24f) else StudioColors.ChannelStrip
+                                        )
+                                        .border(
+                                            width = if (selected) 1.4.dp else 1.dp,
+                                            color = when {
+                                                selected -> color
+                                                isWrite -> AutomationColors.WriteRed.copy(alpha = 0.55f)
+                                                else -> StudioColors.Border
+                                            },
+                                            shape = RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable { onSelectAutomationMode(mode) }
+                                        .padding(horizontal = 6.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    HardwareLedDot(color = color, isLit = selected, size = 6.dp)
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = mode.shortLabel,
+                                        color = if (selected) Color.White else color,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = track.automationMode.consoleHint,
+                        color = StudioColors.TextSecondary,
+                        fontSize = 11.sp
+                    )
                 }
             }
 
