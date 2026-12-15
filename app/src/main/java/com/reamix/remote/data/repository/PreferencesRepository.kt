@@ -15,6 +15,7 @@ import com.reamix.remote.data.model.ConnectionMode
 import com.reamix.remote.data.model.ConnectionProfile
 import com.reamix.remote.data.model.InstalledFxItem
 import com.reamix.remote.data.model.PluginNameSanitizer
+import com.reamix.remote.data.model.RecordingStopBehavior
 import com.reamix.remote.data.model.TimeDisplayMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -51,6 +52,7 @@ class PreferencesRepository(private val context: Context) {
         val USB_TURBO_POLLING_MS = longPreferencesKey("usb_turbo_polling_ms")
         val AUTO_FALLBACK_WIFI = booleanPreferencesKey("auto_fallback_wifi")
         val USB_TETHER_HOST = stringPreferencesKey("usb_tether_host")
+        val RECORDING_STOP_BEHAVIOR = stringPreferencesKey("recording_stop_behavior")
         val FAVORITE_PLUGINS_JSON = stringPreferencesKey("favorite_plugins_json")
         val RECENT_PLUGINS_JSON = stringPreferencesKey("recent_plugins_json")
         val PINNED_FX_PARAMS_JSON = stringPreferencesKey("pinned_fx_params_json")
@@ -97,6 +99,10 @@ class PreferencesRepository(private val context: Context) {
             runCatching { ConnectionMode.valueOf(raw) }.getOrNull()
         } ?: ConnectionMode.WIFI
 
+        val recStopBehavior = prefs[Keys.RECORDING_STOP_BEHAVIOR]?.let { raw ->
+            runCatching { RecordingStopBehavior.valueOf(raw) }.getOrNull()
+        } ?: RecordingStopBehavior.ASK_ON_PHONE
+
         AppSettings(
             keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
             fullscreenImmersive = prefs[Keys.FULLSCREEN_IMMERSIVE] ?: true,
@@ -108,7 +114,8 @@ class PreferencesRepository(private val context: Context) {
             connectionMode = connMode,
             usbTurboPollingMs = (prefs[Keys.USB_TURBO_POLLING_MS] ?: 40L).coerceIn(30L, 75L),
             autoFallbackToWifi = prefs[Keys.AUTO_FALLBACK_WIFI] ?: true,
-            usbTetherHost = prefs[Keys.USB_TETHER_HOST] ?: ""
+            usbTetherHost = prefs[Keys.USB_TETHER_HOST] ?: "",
+            recordingStopBehavior = recStopBehavior
         )
     }
 
@@ -235,7 +242,10 @@ class PreferencesRepository(private val context: Context) {
                 } ?: ConnectionMode.WIFI,
                 usbTurboPollingMs = (prefs[Keys.USB_TURBO_POLLING_MS] ?: 40L).coerceIn(30L, 75L),
                 autoFallbackToWifi = prefs[Keys.AUTO_FALLBACK_WIFI] ?: true,
-                usbTetherHost = prefs[Keys.USB_TETHER_HOST] ?: ""
+                usbTetherHost = prefs[Keys.USB_TETHER_HOST] ?: "",
+                recordingStopBehavior = prefs[Keys.RECORDING_STOP_BEHAVIOR]?.let {
+                    runCatching { RecordingStopBehavior.valueOf(it) }.getOrNull()
+                } ?: RecordingStopBehavior.ASK_ON_PHONE
             )
             val updated = transform(current)
             prefs[Keys.KEEP_SCREEN_ON] = updated.keepScreenOn
@@ -248,6 +258,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.CONNECTION_MODE] = updated.connectionMode.name
             prefs[Keys.USB_TURBO_POLLING_MS] = updated.usbTurboPollingMs.coerceIn(30L, 75L)
             prefs[Keys.AUTO_FALLBACK_WIFI] = updated.autoFallbackToWifi
+            prefs[Keys.RECORDING_STOP_BEHAVIOR] = updated.recordingStopBehavior.name
             prefs[Keys.USB_TETHER_HOST] = updated.usbTetherHost.trim()
         }
     }

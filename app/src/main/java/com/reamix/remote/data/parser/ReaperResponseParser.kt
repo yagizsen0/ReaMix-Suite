@@ -4,6 +4,9 @@ import com.reamix.remote.data.model.AudioInputChannel
 import com.reamix.remote.data.model.AudioMath
 import com.reamix.remote.data.model.BridgeCmdResult
 import com.reamix.remote.data.model.BridgeState
+import com.reamix.remote.data.model.DynamicsInfo
+import com.reamix.remote.data.model.DynamicsKind
+import com.reamix.remote.data.model.DynamicsParam
 import com.reamix.remote.data.model.EqEngine
 import com.reamix.remote.data.model.EqFilterType
 import com.reamix.remote.data.model.EqQMode
@@ -27,9 +30,16 @@ import com.reamix.remote.data.model.ReaperMarker
 import com.reamix.remote.data.model.ReaperPollSnapshot
 import com.reamix.remote.data.model.ReaperRegion
 import com.reamix.remote.data.model.ReaperTrack
+import com.reamix.remote.data.model.RtaData
+import com.reamix.remote.data.model.RtaTapPosition
 import com.reamix.remote.data.model.TimelineData
 import com.reamix.remote.data.model.TimelineMediaItem
+import com.reamix.remote.data.model.TimelineMediaType
+import com.reamix.remote.data.model.TimelineMidiNote
+import com.reamix.remote.data.model.TimelinePeakSlice
+import com.reamix.remote.data.model.TimelinePeaksSnapshot
 import com.reamix.remote.data.model.TimelineTrackLane
+import com.reamix.remote.data.model.TimelineWaveformDecoder
 import com.reamix.remote.data.model.TrackAutomationMode
 import com.reamix.remote.data.model.TrackFlags
 import com.reamix.remote.data.model.TrackFxItem
@@ -367,12 +377,34 @@ object ReaperResponseParser {
     }
 
     /**
-     * Parses `EXTSTATE\tReaMix\tfx_list\t<trackIndex>|<count>|<idx>~<0/1>~<name>;...`.
-     * Returns `Pair(trackIndex, List<TrackFxItem>)` or null if malformed/absent.
+     * Parses `EXTSTATE\tReaMix\tfx_list\t<json>` (v2.10 with stable `"i"` and `"guid"`)
+     * OR legacy `<trackIndex>|<count>|<idx>~<0/1>~<name>;...`.
+     * Always excludes hidden `ReaMix_RTA` helper instances.
      */
     fun parseBridgeFxList(body: String): Pair<Int, List<TrackFxItem>>? {
-        val rawValue = parseExtStateValue(body, "ReaMix", "fx_list") ?: return null
+        val rawValue = parseExtStateValue(body, "ReaMix", "fx_list")
+            ?: body.trim().takeIf { it.startsWith("{") }
+            ?: return null
         if (rawValue.isBlank()) return null
+
+        val trimmed = rawValue.trim()
+        if (trimmed.startsWith("{")) {
+            val root = SimpleJsonParser.parseObject(trimmed) ?: return null
+            val trackIdx = (root["t"] as? Number)?.toInt() ?: return null
+            val rawItems = root["items"] as? List<*> ?: emptyList<Any?>()
+            val fxItems = mutableListOf<TrackFxItem>()
+            rawItems.forEachIndexed { pos, entry ->
+                val obj = entry as? Map<*, *> ?: return@forEachIndexed
+                val idx = (obj["i"] as? Number)?.toInt() ?: pos
+                val enabled = (obj["en"] as? Boolean) ?: true
+                val name = (obj["n"] as? String)?.trim().orEmpty().ifEmpty { "FX #${idx + 1}" }
+                val guid = (obj["guid"] as? String)?.trim().orEmpty()
+                if (!isHiddenRtaFxName(name)) {
+                    fxItems.add(TrackFxItem(index = idx, name = name, isEnabled = enabled, guid = guid))
+                }
+            }
+            return trackIdx to fxItems.sortedBy { it.index }
+        }
 
         val firstPipe = rawValue.indexOf('|')
         if (firstPipe <= 0) return null
@@ -386,16 +418,24 @@ object ReaperResponseParser {
         val fxItems = mutableListOf<TrackFxItem>()
         itemsStr.split(';').forEach { entry ->
             if (entry.isBlank()) return@forEach
-            val parts = entry.split('~', limit = 3)
+            val parts = entry.split('~', limit = 4)
             if (parts.size >= 3) {
                 val idx = parts[0].trim().toIntOrNull() ?: return@forEach
                 val enabled = parts[1].trim() != "0"
                 val name = parts[2].trim().ifEmpty { "FX #${idx + 1}" }
-                fxItems.add(TrackFxItem(index = idx, name = name, isEnabled = enabled))
+                val guid = if (parts.size >= 4) parts[3].trim() else ""
+                if (!isHiddenRtaFxName(name)) {
+                    fxItems.add(TrackFxItem(index = idx, name = name, isEnabled = enabled, guid = guid))
+                }
             }
         }
 
         return trackIdx to fxItems.sortedBy { it.index }
+    }
+
+    fun isHiddenRtaFxName(fxName: String): Boolean {
+        val low = fxName.lowercase()
+        return low.contains("reamix_rta") || low.contains("reamix rta")
     }
 
     /**
@@ -445,12 +485,62 @@ object ReaperResponseParser {
                 val muted = (iObj["m"] as? Boolean) ?: false
                 val itemColor = parseTrackColor(iObj["c"] as? String)
                 val itemName = (iObj["n"] as? String).orEmpty()
+                val mediaType = when ((iObj["mt"] as? String)?.trim()?.lowercase()) {
+                    "a", "audio" -> TimelineMediaType.AUDIO
+                    "m", "midi" -> TimelineMediaType.MIDI
+                    else -> TimelineMediaType.UNKNOWN
+                }
+                val itemId = (iObj["id"] as? String).orEmpty()
+                val wfStr = (iObj["wf"] as? String).orEmpty()
+                val wfAmps = if (wfStr.isNotEmpty()) {
+                    TimelineWaveformDecoder.decodeBase36Waveform(wfStr)
+                } else {
+                    TimelineWaveformDecoder.EMPTY_WAVEFORM
+                }
+                val chCount = ((iObj["ch"] as? Number)?.toInt() ?: 1).coerceIn(1, 2)
+                val gainDb = (iObj["gainDb"] as? Number)?.toDouble()?.takeIf { it.isFinite() }
+                val ws = ((iObj["ws"] as? Number)?.toDouble() ?: pos).coerceAtLeast(0.0)
+                val we = ((iObj["we"] as? Number)?.toDouble() ?: (pos + dur)).coerceAtLeast(ws)
+                val wfLStr = (iObj["wfL"] as? String).orEmpty()
+                val wfRStr = (iObj["wfR"] as? String).orEmpty()
+                val peaksL = if (wfLStr.length >= 2) TimelineWaveformDecoder.decodeBipolar6Bit(wfLStr) else null
+                val peaksR = if (chCount >= 2 && wfRStr.length >= 2) {
+                    TimelineWaveformDecoder.decodeBipolar6Bit(wfRStr)
+                } else {
+                    null
+                }
+                val pMin = ((iObj["pMin"] as? Number)?.toInt() ?: 48).coerceIn(0, 127)
+                val pMax = ((iObj["pMax"] as? Number)?.toInt() ?: 72).coerceIn(0, 127)
+                val rawNotes = iObj["mn"] as? List<*>
+                val midiNotes = rawNotes?.mapNotNull { noteEntry ->
+                    val tuple = noteEntry as? List<*> ?: return@mapNotNull null
+                    if (tuple.size < 3) return@mapNotNull null
+                    val sInt = (tuple[0] as? Number)?.toFloat() ?: return@mapNotNull null
+                    val eInt = (tuple[1] as? Number)?.toFloat() ?: return@mapNotNull null
+                    val pitch = (tuple[2] as? Number)?.toInt() ?: return@mapNotNull null
+                    val sNorm = (sInt / 1000f).coerceIn(0f, 1f)
+                    val eNorm = (eInt / 1000f).coerceIn(sNorm, 1f)
+                    TimelineMidiNote(startNorm = sNorm, endNorm = eNorm, pitch = pitch.coerceIn(0, 127))
+                }.orEmpty()
                 TimelineMediaItem(
                     positionSeconds = pos,
                     lengthSeconds = dur,
                     isMuted = muted,
                     colorArgb = itemColor,
-                    name = itemName
+                    name = itemName,
+                    mediaType = mediaType,
+                    waveformB36 = wfStr,
+                    waveformAmplitudes = wfAmps,
+                    midiPitchMin = pMin,
+                    midiPitchMax = pMax,
+                    midiNotes = midiNotes,
+                    itemId = itemId,
+                    channelCount = chCount,
+                    gainDb = gainDb,
+                    peakWindowStartSeconds = ws,
+                    peakWindowEndSeconds = we,
+                    peaksLeft = peaksL,
+                    peaksRight = peaksR
                 )
             }
             TimelineTrackLane(
@@ -482,7 +572,10 @@ object ReaperResponseParser {
         if (root.containsKey("error")) return null
 
         val trackIdx = (root["ti"] as? Number)?.toInt() ?: return null
-        val fxIdx = (root["fi"] as? Number)?.toInt() ?: return null
+        val fxIdx = (root["fi"] as? Number)?.toInt()
+            ?: (root["i"] as? Number)?.toInt()
+            ?: return null
+        val fxGuid = (root["guid"] as? String)?.trim().orEmpty()
         val name = (root["n"] as? String)?.ifBlank { "FX #${fxIdx + 1}" } ?: "FX #${fxIdx + 1}"
         val enabled = (root["en"] as? Boolean) ?: true
         val preset = (root["pr"] as? String).orEmpty()
@@ -518,6 +611,8 @@ object ReaperResponseParser {
         val reaEqInfo = reaEqObj?.let { parseReaEqInfoMap(it) }
         val eqObj = root["eq"] as? Map<*, *>
         val eqInfo = eqObj?.let { parseUniversalEqInfoMap(it) }
+        val dynObj = root["dynamics"] as? Map<*, *>
+        val dynamicsInfo = dynObj?.let { parseDynamicsInfoMap(it) }
         val seqTag = (root["seq"] as? String)?.toLongOrNull()
             ?: (root["seq"] as? Number)?.toLong() ?: 0L
         val bridgeErr = (root["err"] as? String)?.takeIf { it.isNotBlank() }
@@ -527,6 +622,7 @@ object ReaperResponseParser {
             fxIndex = fxIdx,
             name = name,
             isEnabled = enabled,
+            fxGuid = fxGuid,
             presetName = preset,
             totalParamCount = totalParams,
             page = page,
@@ -536,6 +632,7 @@ object ReaperResponseParser {
             reaEqBands = bands,
             reaEqInfo = reaEqInfo,
             eqInfo = eqInfo,
+            dynamicsInfo = dynamicsInfo,
             timestampMs = ts,
             seqTag = seqTag,
             bridgeError = bridgeErr
@@ -726,6 +823,7 @@ object ReaperResponseParser {
         val ts = (root["ts"] as? Number)?.toLong() ?: 0L
         val seq = (root["seq"] as? String)?.toLongOrNull()
             ?: (root["seq"] as? Number)?.toLong() ?: 0L
+        val physVal = (root["val"] as? Number)?.toDouble()?.takeIf { it.isFinite() }
 
         return FxParamAck(
             trackIndex = trackIdx,
@@ -734,7 +832,8 @@ object ReaperResponseParser {
             normalizedValue = norm,
             formattedValue = fmt,
             timestampMs = ts,
-            seqTag = seq
+            seqTag = seq,
+            physicalValue = physVal
         )
     }
 
@@ -809,6 +908,8 @@ object ReaperResponseParser {
             ?.takeIf { it.isNotBlank() }
             ?.let { PluginNameSanitizer.sanitizePluginDisplayName(it).ifBlank { it.trim() } }
         val addedSlot = (root["slot"] as? Number)?.toInt()
+        val confirmedEnabled = root["enabled"] as? Boolean
+        val fxGuid = (root["guid"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
         return BridgeCmdResult(
             seqTag = seq,
@@ -817,7 +918,9 @@ object ReaperResponseParser {
             timestampMs = ts,
             addedFxIndex = addedFxIndex,
             addedFxName = addedFxName,
-            addedSlot = addedSlot
+            addedSlot = addedSlot,
+            confirmedEnabled = confirmedEnabled,
+            fxGuid = fxGuid
         )
     }
 
@@ -935,6 +1038,198 @@ object ReaperResponseParser {
             audioInputs = audioInputs,
             midiInputs = midiInputs,
             trackInputsByIndex = trackMap
+        )
+    }
+
+    private fun parseDynamicsInfoMap(map: Map<*, *>): DynamicsInfo? {
+        val kind = DynamicsKind.fromWire(map["kind"] as? String) ?: return null
+        val hasNativeGr = (map["hasNativeGr"] as? Boolean) ?: false
+        val grDb = ((map["grDb"] as? Number)?.toDouble() ?: 0.0).coerceIn(-60.0, 0.0)
+        val rawParams = map["params"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+        val parsedParams = linkedMapOf<String, DynamicsParam>()
+        rawParams.forEach { (k, v) ->
+            val key = k?.toString()?.trim() ?: return@forEach
+            val pObj = v as? Map<*, *> ?: return@forEach
+            val pIdx = (pObj["i"] as? Number)?.toInt() ?: return@forEach
+            val pName = (pObj["n"] as? String)?.ifBlank { key } ?: key
+            val norm = ((pObj["v"] as? Number)?.toFloat() ?: 0f).coerceIn(0f, 1f)
+            val fmt = (pObj["f"] as? String).orEmpty()
+            val physVal = (pObj["val"] as? Number)?.toDouble() ?: 0.0
+            val minVal = (pObj["min"] as? Number)?.toDouble() ?: 0.0
+            val maxVal = (pObj["max"] as? Number)?.toDouble() ?: 1.0
+            val unit = (pObj["u"] as? String)?.trim().orEmpty().ifEmpty { "norm" }
+            parsedParams[key] = DynamicsParam(
+                key = key,
+                paramIndex = pIdx,
+                name = pName,
+                normalizedValue = norm,
+                formattedValue = fmt,
+                physicalValue = physVal,
+                minValue = minVal,
+                maxValue = maxVal,
+                unit = unit
+            )
+        }
+        return DynamicsInfo(
+            kind = kind,
+            hasNativeGr = hasNativeGr,
+            gainReductionDb = grDb,
+            params = parsedParams
+        )
+    }
+
+    /**
+     * Parses single-line JSON from `EXTSTATE\tReaMix\trta_data\t<json>` (or raw JSON)
+     * published by `ReaMix_Bridge.lua` v2.10 + `ReaMix_RTA.jsfx` v2.10.
+     */
+    fun parseRtaData(extStateBodyOrJson: String): RtaData? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "rta_data")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+        val trackIdx = (root["t"] as? Number)?.toInt() ?: 0
+        val pos = RtaTapPosition.fromWire(root["pos"] as? String)
+        val fMin = ((root["fMin"] as? Number)?.toDouble() ?: 20.0).coerceIn(5.0, 200.0)
+        val fMax = ((root["fMax"] as? Number)?.toDouble() ?: 20_000.0).coerceIn(fMin + 100.0, 48_000.0)
+        val sr = ((root["sr"] as? Number)?.toInt() ?: 48_000).coerceIn(8_000, 384_000)
+        val rawBins = root["bins"] as? List<*>
+        val bins = FloatArray(64) { -96f }
+        if (rawBins != null && rawBins.isNotEmpty()) {
+            val count = minOf(64, rawBins.size)
+            for (i in 0 until count) {
+                val v = (rawBins[i] as? Number)?.toFloat() ?: -96f
+                bins[i] = v.coerceIn(-96f, 6f)
+            }
+        }
+        val pk = ((root["pk"] as? Number)?.toFloat() ?: -96f).coerceIn(-96f, 6f)
+        val rms = ((root["rms"] as? Number)?.toFloat() ?: -96f).coerceIn(-96f, 6f)
+        val gr = ((root["gr"] as? Number)?.toFloat() ?: 0f).coerceIn(-60f, 0f)
+        val hb = (root["hb"] as? Number)?.toLong() ?: 0L
+
+        return RtaData(
+            timestampMs = ts,
+            trackIndex = trackIdx,
+            position = pos,
+            binsDb = bins,
+            peakDb = pk,
+            rmsDb = rms,
+            gainReductionDb = gr,
+            heartbeat = hb,
+            freqMinHz = fMin,
+            freqMaxHz = fMax,
+            sampleRate = sr
+        )
+    }
+
+    /**
+     * Parses viewport-adaptive high-resolution bipolar timeline peak slices from
+     * `EXTSTATE\tReaMix\ttimeline_peaks\t<json>` (or raw JSON).
+     */
+    fun parseTimelinePeaks(extStateBodyOrJson: String): TimelinePeaksSnapshot? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "timeline_peaks")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val ts = (root["ts"] as? Number)?.toLong() ?: 0L
+        val seq = (root["seq"] as? String)?.toLongOrNull()
+            ?: (root["seq"] as? Number)?.toLong() ?: 0L
+        val vs = ((root["vs"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
+        val ve = ((root["ve"] as? Number)?.toDouble() ?: vs).coerceAtLeast(vs)
+        val rawSlices = root["slices"] as? List<*> ?: emptyList<Any?>()
+        val slices = rawSlices.mapNotNull { entry ->
+            val obj = entry as? Map<*, *> ?: return@mapNotNull null
+            val tIdx = (obj["t"] as? Number)?.toInt() ?: return@mapNotNull null
+            val itemId = (obj["id"] as? String).orEmpty()
+            val pos = ((obj["p"] as? Number)?.toDouble() ?: return@mapNotNull null).coerceAtLeast(0.0)
+            val len = ((obj["l"] as? Number)?.toDouble() ?: return@mapNotNull null).coerceAtLeast(0.0)
+            val ch = ((obj["ch"] as? Number)?.toInt() ?: 1).coerceIn(1, 2)
+            val ws = ((obj["ws"] as? Number)?.toDouble() ?: pos).coerceAtLeast(0.0)
+            val we = ((obj["we"] as? Number)?.toDouble() ?: (pos + len)).coerceAtLeast(ws)
+            val gainDb = (obj["gainDb"] as? Number)?.toDouble()?.takeIf { it.isFinite() }
+            val wfLStr = (obj["wfL"] as? String).orEmpty()
+            if (wfLStr.length < 2) return@mapNotNull null
+            val peaksL = TimelineWaveformDecoder.decodeBipolar6Bit(wfLStr)
+            val wfRStr = (obj["wfR"] as? String).orEmpty()
+            val peaksR = if (ch >= 2 && wfRStr.length >= 2) {
+                TimelineWaveformDecoder.decodeBipolar6Bit(wfRStr)
+            } else {
+                null
+            }
+            TimelinePeakSlice(
+                trackIndex = tIdx,
+                itemId = itemId,
+                positionSeconds = pos,
+                lengthSeconds = len,
+                channelCount = ch,
+                windowStartSeconds = ws,
+                windowEndSeconds = we,
+                gainDb = gainDb,
+                peaksLeft = peaksL,
+                peaksRight = peaksR
+            )
+        }
+        return TimelinePeaksSnapshot(
+            timestampMs = ts,
+            seqTag = seq,
+            viewStartSeconds = vs,
+            viewEndSeconds = ve,
+            slices = slices
+        )
+    }
+
+    /**
+     * Parses single-line JSON from `EXTSTATE\tReaMix\tmarkers_data\t<json>` (or raw JSON)
+     * exported by `GET_MARKERS` / `ADD_MARKER` / `ADD_REGION` / `EDIT_MARKER` / `DELETE_MARKER`.
+     */
+    fun parseBridgeMarkers(extStateBodyOrJson: String): MarkersRegionsSnapshot? {
+        val rawJson = parseExtStateValue(extStateBodyOrJson, "ReaMix", "markers_data")
+            ?: extStateBodyOrJson.trim()
+        if (!rawJson.startsWith("{")) return null
+        val root = SimpleJsonParser.parseObject(rawJson) ?: return null
+
+        val rawItems = root["items"] as? List<*> ?: emptyList<Any?>()
+        val markers = mutableListOf<ReaperMarker>()
+        val regions = mutableListOf<ReaperRegion>()
+
+        rawItems.forEach { entry ->
+            val obj = entry as? Map<*, *> ?: return@forEach
+            val enumIdx = (obj["ei"] as? Number)?.toInt() ?: -1
+            val id = (obj["id"] as? Number)?.toInt() ?: 0
+            val isRegion = (obj["r"] as? Boolean) ?: false
+            val start = ((obj["s"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
+            val end = ((obj["e"] as? Number)?.toDouble() ?: start).coerceAtLeast(start)
+            val rawName = (obj["n"] as? String)?.trim().orEmpty()
+            val colorArgb = parseTrackColor(obj["c"] as? String)
+            if (isRegion) {
+                regions.add(
+                    ReaperRegion(
+                        id = id,
+                        name = rawName.ifEmpty { "Region #$id" },
+                        startSeconds = start,
+                        endSeconds = end,
+                        colorArgb = colorArgb,
+                        enumIndex = enumIdx
+                    )
+                )
+            } else {
+                markers.add(
+                    ReaperMarker(
+                        id = id,
+                        name = rawName.ifEmpty { "Marker #$id" },
+                        positionSeconds = start,
+                        colorArgb = colorArgb,
+                        enumIndex = enumIdx
+                    )
+                )
+            }
+        }
+
+        return MarkersRegionsSnapshot(
+            markers = markers.sortedBy { it.positionSeconds },
+            regions = regions.sortedBy { it.startSeconds }
         )
     }
 }

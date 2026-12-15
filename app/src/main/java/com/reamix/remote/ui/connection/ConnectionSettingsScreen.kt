@@ -91,6 +91,7 @@ import com.reamix.remote.R
 import com.reamix.remote.data.model.AppSettings
 import com.reamix.remote.data.model.ConnectionProfile
 import com.reamix.remote.data.model.ConnectionTestResult
+import com.reamix.remote.data.model.RecordingStopBehavior
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.brushedAluminumSurface
@@ -287,7 +288,8 @@ fun ConnectionSettingsScreen(
                             onPollingIntervalChange = viewModel::updatePollingIntervalMs,
                             onPinMasterChange = viewModel::updatePinMasterFader,
                             onShowDbScaleChange = viewModel::updateShowDbScale,
-                            onHapticFeedbackChange = viewModel::updateHapticFeedback
+                            onHapticFeedbackChange = viewModel::updateHapticFeedback,
+                            onRecordingStopBehaviorChange = viewModel::updateRecordingStopBehavior
                         )
 
                         ReaperSetupGuideCard(
@@ -362,7 +364,8 @@ fun ConnectionSettingsScreen(
                     onPollingIntervalChange = viewModel::updatePollingIntervalMs,
                     onPinMasterChange = viewModel::updatePinMasterFader,
                     onShowDbScaleChange = viewModel::updateShowDbScale,
-                    onHapticFeedbackChange = viewModel::updateHapticFeedback
+                    onHapticFeedbackChange = viewModel::updateHapticFeedback,
+                    onRecordingStopBehaviorChange = viewModel::updateRecordingStopBehavior
                 )
 
                 ReaperSetupGuideCard(
@@ -1161,7 +1164,8 @@ private fun ConsolePreferencesCard(
     onPollingIntervalChange: (Long) -> Unit,
     onPinMasterChange: (Boolean) -> Unit,
     onShowDbScaleChange: (Boolean) -> Unit,
-    onHapticFeedbackChange: (Boolean) -> Unit
+    onHapticFeedbackChange: (Boolean) -> Unit,
+    onRecordingStopBehaviorChange: (RecordingStopBehavior) -> Unit
 ) {
     StudioCard(title = "CONSOLE PREFERENCES") {
         // Polling Rate Selector (50ms - 250ms)
@@ -1261,6 +1265,69 @@ private fun ConsolePreferencesCard(
             checked = settings.hapticFeedback,
             onCheckedChange = onHapticFeedbackChange
         )
+
+        HorizontalDivider(color = StudioColors.Border)
+
+        // Recording Stop Behavior (Bypasses REAPER's PC Save/Delete Popup)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Recording Stop Behavior",
+                color = StudioColors.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Control whether stopping a recording saves or discards directly on your phone without triggering REAPER's PC popup.",
+                color = StudioColors.TextMuted,
+                fontSize = 11.sp
+            )
+            RecordingStopBehavior.entries.forEach { behavior ->
+                val selected = settings.recordingStopBehavior == behavior
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            if (selected) StudioColors.SelectedAccent.copy(alpha = 0.14f)
+                            else StudioColors.ElevatedSurface
+                        )
+                        .border(
+                            1.dp,
+                            if (selected) StudioColors.SelectedAccent else StudioColors.Border,
+                            RoundedCornerShape(7.dp)
+                        )
+                        .clickable { onRecordingStopBehaviorChange(behavior) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(if (selected) StudioColors.SelectedAccent else StudioColors.RecessedSlot)
+                            .border(
+                                1.5.dp,
+                                if (selected) StudioColors.SelectedAccent else StudioColors.TextMuted,
+                                androidx.compose.foundation.shape.CircleShape
+                            )
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = behavior.displayName,
+                            color = if (selected) StudioColors.SelectedAccent else StudioColors.TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = behavior.description,
+                            color = StudioColors.TextMuted,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

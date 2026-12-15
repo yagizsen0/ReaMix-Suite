@@ -12,7 +12,9 @@ import com.reamix.remote.data.model.InstalledFxPage
 import com.reamix.remote.data.model.MarkersRegionsSnapshot
 import com.reamix.remote.data.model.ReaEqBandAck
 import com.reamix.remote.data.model.ReaperPollSnapshot
+import com.reamix.remote.data.model.RtaData
 import com.reamix.remote.data.model.TimelineData
+import com.reamix.remote.data.model.TimelinePeaksSnapshot
 import com.reamix.remote.data.model.TrackFxItem
 import com.reamix.remote.data.model.TrackSend
 import com.reamix.remote.data.parser.ReaperResponseParser
@@ -238,6 +240,11 @@ class ReaperApiClient(
             ReaperResponseParser.parseTimelineData(body)
         }
 
+    suspend fun getBridgeTimelinePeaks(profile: ConnectionProfile): Result<TimelinePeaksSnapshot?> =
+        executeCommand(profile, "GET/EXTSTATE/ReaMix/timeline_peaks").map { body ->
+            ReaperResponseParser.parseTimelinePeaks(body)
+        }
+
     suspend fun getBridgeFxInfo(profile: ConnectionProfile): Result<FxPluginInfo?> =
         executeCommand(profile, "GET/EXTSTATE/ReaMix/fx_info").map { body ->
             ReaperResponseParser.parseFxPluginInfo(body)
@@ -266,6 +273,19 @@ class ReaperApiClient(
     suspend fun getBridgeInstalledFx(profile: ConnectionProfile): Result<InstalledFxPage?> =
         executeCommand(profile, "GET/EXTSTATE/ReaMix/installed_fx").map { body ->
             ReaperResponseParser.parseInstalledFxPage(body)
+        }
+
+    suspend fun getBridgeRtaData(
+        profile: ConnectionProfile,
+        useUsbTimeouts: Boolean = false
+    ): Result<RtaData?> =
+        executeCommand(profile, "GET/EXTSTATE/ReaMix/rta_data", useUsbTimeouts).map { body ->
+            ReaperResponseParser.parseRtaData(body)
+        }
+
+    suspend fun getBridgeMarkers(profile: ConnectionProfile): Result<MarkersRegionsSnapshot?> =
+        executeCommand(profile, "GET/EXTSTATE/ReaMix/markers_data").map { body ->
+            ReaperResponseParser.parseBridgeMarkers(body)
         }
 
     // --- Native Loop Selection Fallbacks ---
@@ -360,6 +380,10 @@ class ReaperApiClient(
     suspend fun play(profile: ConnectionProfile): Result<String> = executeCommand(profile, CMD_PLAY)
     suspend fun pause(profile: ConnectionProfile): Result<String> = executeCommand(profile, CMD_PAUSE)
     suspend fun stop(profile: ConnectionProfile): Result<String> = executeCommand(profile, CMD_STOP)
+    suspend fun stopAndSaveAllRecording(profile: ConnectionProfile): Result<String> =
+        executeCommand(profile, CMD_STOP_SAVE_ALL)
+    suspend fun stopAndDeleteAllRecording(profile: ConnectionProfile): Result<String> =
+        executeCommand(profile, CMD_STOP_DELETE_ALL)
     suspend fun record(profile: ConnectionProfile): Result<String> = executeCommand(profile, CMD_RECORD)
     suspend fun toggleRepeat(profile: ConnectionProfile): Result<String> = executeCommand(profile, CMD_TOGGLE_REPEAT)
     suspend fun toggleMetronome(profile: ConnectionProfile): Result<String> = executeCommand(profile, CMD_TOGGLE_METRONOME)
@@ -422,6 +446,8 @@ class ReaperApiClient(
         const val CMD_PLAY = "1007"
         const val CMD_PAUSE = "1008"
         const val CMD_STOP = "1016"
+        const val CMD_STOP_SAVE_ALL = "40667"
+        const val CMD_STOP_DELETE_ALL = "40668"
         const val CMD_RECORD = "1013"
         const val CMD_TOGGLE_REPEAT = "1068"
         const val CMD_TOGGLE_METRONOME = "40364"

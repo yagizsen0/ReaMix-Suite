@@ -255,7 +255,7 @@ class UniversalEqPluginBrowserAutomationTest {
 
     @Test
     fun parseBridgeState_decodesTrackAndGlobalAutomationModesAndCommands() {
-        val raw = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.8","bpm":128.00,"ts_num":4,"ts_den":4,"gao":2,"am":[0,1,2,3,4,5],"tc":["","#FF0000"],"hb":999111}"""
+        val raw = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.10","bpm":128.00,"ts_num":4,"ts_den":4,"gao":2,"am":[0,1,2,3,4,5],"tc":["","#FF0000"],"hb":999111}"""
         val state = ReaperResponseParser.parseBridgeState(raw)
 
         assertTrue(state.isOnline)

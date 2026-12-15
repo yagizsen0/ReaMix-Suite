@@ -249,6 +249,31 @@ enum class TimeDisplayMode {
     }
 }
 
+enum class RecordingStopBehavior(
+    val displayName: String,
+    val description: String
+) {
+    ASK_ON_PHONE(
+        displayName = "Ask on Phone (Pause & Review)",
+        description = "Pauses silently and shows Save / Delete / Retake on your phone — bypasses PC popup."
+    ),
+    AUTO_SAVE(
+        displayName = "Auto-Save (Skip PC Prompt)",
+        description = "Stops and saves immediately with zero PC popup, plus a 6-second Undo option."
+    ),
+    REAPER_DEFAULT(
+        displayName = "REAPER Default (PC Prompt)",
+        description = "Sends standard Stop (1016) and uses your desktop REAPER preference."
+    );
+
+    fun resolveStopCommand(isRecording: Boolean): String = when {
+        !isRecording -> "1016"
+        this == ASK_ON_PHONE -> "1008"
+        this == AUTO_SAVE -> "40667"
+        else -> "1016"
+    }
+}
+
 data class AppSettings(
     val keepScreenOn: Boolean = true,
     val fullscreenImmersive: Boolean = true,
@@ -260,28 +285,31 @@ data class AppSettings(
     val connectionMode: ConnectionMode = ConnectionMode.WIFI,
     val usbTurboPollingMs: Long = 40L,
     val autoFallbackToWifi: Boolean = true,
-    val usbTetherHost: String = ""
+    val usbTetherHost: String = "",
+    val recordingStopBehavior: RecordingStopBehavior = RecordingStopBehavior.ASK_ON_PHONE
 )
 
 /**
- * REAPER project marker parsed from /_/MARKER response.
+ * REAPER project marker parsed from /_/MARKER or Bridge GET_MARKERS response.
  */
 data class ReaperMarker(
     val id: Int,
     val name: String,
     val positionSeconds: Double,
-    val colorArgb: Long? = null
+    val colorArgb: Long? = null,
+    val enumIndex: Int = -1
 )
 
 /**
- * REAPER project region parsed from /_/REGION response.
+ * REAPER project region parsed from /_/REGION or Bridge GET_MARKERS response.
  */
 data class ReaperRegion(
     val id: Int,
     val name: String,
     val startSeconds: Double,
     val endSeconds: Double,
-    val colorArgb: Long? = null
+    val colorArgb: Long? = null,
+    val enumIndex: Int = -1
 )
 
 /**
@@ -298,7 +326,8 @@ data class MarkersRegionsSnapshot(
 data class TrackFxItem(
     val index: Int,
     val name: String,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val guid: String = ""
 )
 
 /**
@@ -334,7 +363,7 @@ data class BridgeState(
     }
 
     companion object {
-        const val MIN_REQUIRED_VERSION = "2.8"
+        const val MIN_REQUIRED_VERSION = "2.10"
     }
 }
 
@@ -376,11 +405,17 @@ object BridgeCommandBuilder {
     fun addFx(seqId: Long, trackIndex: Int, pluginName: String): String =
         "$seqId|ADD_FX|$trackIndex|${sanitizeArg(pluginName)}"
 
-    fun toggleFx(seqId: Long, trackIndex: Int, fxIndex: Int): String =
-        "$seqId|TOGGLE_FX|$trackIndex|$fxIndex"
+    fun toggleFx(seqId: Long, trackIndex: Int, fxIndex: Int, fxGuid: String = ""): String {
+        val g = sanitizeArg(fxGuid)
+        return if (g.isNotEmpty()) "$seqId|TOGGLE_FX|$trackIndex|$fxIndex|$g"
+        else "$seqId|TOGGLE_FX|$trackIndex|$fxIndex"
+    }
 
-    fun removeFx(seqId: Long, trackIndex: Int, fxIndex: Int): String =
-        "$seqId|REMOVE_FX|$trackIndex|$fxIndex"
+    fun removeFx(seqId: Long, trackIndex: Int, fxIndex: Int, fxGuid: String = ""): String {
+        val g = sanitizeArg(fxGuid)
+        return if (g.isNotEmpty()) "$seqId|REMOVE_FX|$trackIndex|$fxIndex|$g"
+        else "$seqId|REMOVE_FX|$trackIndex|$fxIndex"
+    }
 
     fun listFx(seqId: Long, trackIndex: Int): String =
         "$seqId|LIST_FX|$trackIndex"
@@ -390,7 +425,44 @@ object BridgeCommandBuilder {
         return "$seqId|SET_TEMPO|${String.format(java.util.Locale.US, "%.2f", clamped)}"
     }
 
-    fun getTimeline(seqId: Long): String = "$seqId|GET_TIMELINE"
+    fun getTimeline(
+        seqId: Long,
+        viewStartSec: Double? = null,
+        viewEndSec: Double? = null,
+        targetCols: Int? = null
+    ): String {
+        if (viewStartSec != null && viewEndSec != null && viewEndSec > viewStartSec) {
+            val cols = (targetCols ?: 360).coerceIn(160, 600)
+            return String.format(
+                java.util.Locale.US,
+                "%d|GET_TIMELINE|%.4f|%.4f|%d",
+                seqId,
+                viewStartSec.coerceAtLeast(0.0),
+                viewEndSec.coerceAtLeast(viewStartSec + 0.05),
+                cols
+            )
+        }
+        return "$seqId|GET_TIMELINE"
+    }
+
+    fun getTimelinePeaks(
+        seqId: Long,
+        viewStartSec: Double,
+        viewEndSec: Double,
+        targetCols: Int = 360
+    ): String {
+        val safeStart = viewStartSec.coerceAtLeast(0.0)
+        val safeEnd = viewEndSec.coerceAtLeast(safeStart + 0.05)
+        val safeCols = targetCols.coerceIn(160, 600)
+        return String.format(
+            java.util.Locale.US,
+            "%d|GET_TIMELINE_PEAKS|%.4f|%.4f|%d",
+            seqId,
+            safeStart,
+            safeEnd,
+            safeCols
+        )
+    }
 
     fun setLoop(seqId: Long, startSec: Double, endSec: Double): String {
         val safeStart = startSec.coerceAtLeast(0.0)
@@ -400,8 +472,18 @@ object BridgeCommandBuilder {
 
     fun clearLoop(seqId: Long): String = "$seqId|CLEAR_LOOP"
 
-    fun getFxInfo(seqId: Long, trackIndex: Int, fxIndex: Int, page: Int = 0, pageSize: Int = 32): String =
-        "$seqId|GET_FX_INFO|$trackIndex|$fxIndex|${page.coerceAtLeast(0)}|${pageSize.coerceIn(1, 64)}"
+    fun getFxInfo(
+        seqId: Long,
+        trackIndex: Int,
+        fxIndex: Int,
+        page: Int = 0,
+        pageSize: Int = 32,
+        fxGuid: String = ""
+    ): String {
+        val g = sanitizeArg(fxGuid)
+        val base = "$seqId|GET_FX_INFO|$trackIndex|$fxIndex|${page.coerceAtLeast(0)}|${pageSize.coerceIn(1, 64)}"
+        return if (g.isNotEmpty()) "$base|$g" else base
+    }
 
     fun setFxParam(seqId: Long, trackIndex: Int, fxIndex: Int, paramIndex: Int, normalizedValue: Float): String {
         val clamped = normalizedValue.coerceIn(0f, 1f)
@@ -522,6 +604,125 @@ object BridgeCommandBuilder {
 
     fun setGlobalAutomationOverride(seqId: Long, mode: GlobalAutomationOverride): String =
         "$seqId|SET_GLOBAL_AUTOMODE|${mode.code}"
+
+    fun rtaAttach(
+        seqId: Long,
+        trackIndex: Int,
+        targetFxIndex: Int,
+        position: RtaTapPosition = RtaTapPosition.POST,
+        targetGuid: String = ""
+    ): String {
+        val g = sanitizeArg(targetGuid)
+        val base = "$seqId|RTA_ATTACH|$trackIndex|$targetFxIndex|${position.wire}"
+        return if (g.isNotEmpty()) "$base|$g" else base
+    }
+
+    fun rtaDetach(seqId: Long): String = "$seqId|RTA_DETACH"
+
+    fun rtaPing(seqId: Long): String = "$seqId|RTA_PING"
+
+    fun setDynamicsParam(
+        seqId: Long,
+        trackIndex: Int,
+        fxIndex: Int,
+        paramIndex: Int,
+        targetValue: Double,
+        unit: String,
+        fallbackMin: Double = 0.0,
+        fallbackMax: Double = 1.0
+    ): String = String.format(
+        java.util.Locale.US,
+        "%d|SET_DYN_PARAM|%d|%d|%d|%.4f|%s|%.4f|%.4f",
+        seqId,
+        trackIndex,
+        fxIndex,
+        paramIndex,
+        targetValue,
+        sanitizeArg(unit).lowercase(java.util.Locale.US).ifEmpty { "norm" },
+        fallbackMin,
+        fallbackMax
+    )
+
+    fun getMarkers(seqId: Long): String = "$seqId|GET_MARKERS"
+
+    fun addMarker(
+        seqId: Long,
+        positionSeconds: Double? = null,
+        name: String = "",
+        hexColorOrDefault: String = "DEFAULT"
+    ): String {
+        val posArg = positionSeconds?.let {
+            String.format(java.util.Locale.US, "%.4f", it.coerceAtLeast(0.0))
+        } ?: "CUR"
+        return "$seqId|ADD_MARKER|$posArg|${sanitizeArg(name)}|${normalizeColorArg(hexColorOrDefault)}"
+    }
+
+    fun addRegion(
+        seqId: Long,
+        startSec: Double,
+        endSec: Double,
+        name: String = "",
+        hexColorOrDefault: String = "DEFAULT"
+    ): String {
+        val safeStart = startSec.coerceAtLeast(0.0)
+        val safeEnd = endSec.coerceAtLeast(safeStart)
+        return String.format(
+            java.util.Locale.US,
+            "%d|ADD_REGION|%.4f|%.4f|%s|%s",
+            seqId,
+            safeStart,
+            safeEnd,
+            sanitizeArg(name),
+            normalizeColorArg(hexColorOrDefault)
+        )
+    }
+
+    fun editMarker(
+        seqId: Long,
+        enumIndex: Int,
+        isRegion: Boolean,
+        id: Int,
+        startSec: Double,
+        endSec: Double,
+        newName: String,
+        hexColorOrDefault: String = "KEEP"
+    ): String {
+        val safeStart = startSec.coerceAtLeast(0.0)
+        val safeEnd = endSec.coerceAtLeast(safeStart)
+        val colArg = if (hexColorOrDefault.trim().equals("KEEP", ignoreCase = true)) {
+            "KEEP"
+        } else {
+            normalizeColorArg(hexColorOrDefault)
+        }
+        return String.format(
+            java.util.Locale.US,
+            "%d|EDIT_MARKER|%d|%d|%d|%.4f|%.4f|%s|%s",
+            seqId,
+            enumIndex,
+            if (isRegion) 1 else 0,
+            id,
+            safeStart,
+            safeEnd,
+            sanitizeArg(newName),
+            colArg
+        )
+    }
+
+    fun deleteMarker(seqId: Long, enumIndex: Int): String =
+        "$seqId|DELETE_MARKER|$enumIndex"
+
+    fun stopRecRetake(seqId: Long): String = "$seqId|STOP_REC_RETAKE"
+
+    private fun normalizeColorArg(hexColorOrDefault: String): String {
+        val cleaned = hexColorOrDefault.trim().uppercase(java.util.Locale.US)
+        if (cleaned.isEmpty() || cleaned == "DEFAULT" || cleaned == "0") return "DEFAULT"
+        val bare = cleaned.removePrefix("#")
+        return if (bare.length == 6 && bare.all { it in '0'..'9' || it in 'A'..'F' }) {
+            "#$bare"
+        } else {
+            "DEFAULT"
+        }
+    }
 }
 
 object StudioPresetColors {

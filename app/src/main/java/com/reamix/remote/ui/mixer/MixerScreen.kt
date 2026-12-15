@@ -24,13 +24,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SettingsEthernet
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,9 +54,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.AudioMath
 import com.reamix.remote.data.model.ConnectionStatus
+import com.reamix.remote.data.model.PlayState
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.ui.components.TransportBar
 import com.reamix.remote.ui.fx.PluginEditorSheet
+import com.reamix.remote.ui.theme.ImmersiveWindowEffect
 import com.reamix.remote.ui.theme.RackHexScrew
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.WalnutWoodSideCheek
@@ -63,6 +77,10 @@ fun MixerScreen(
 ) {
     val settings = uiState.settings
     val masterTrack = uiState.masterTrack
+    var showQuickDiscardConfirm by remember { mutableStateOf(false) }
+    val armedTrackCount = uiState.tracks.count { !it.isMaster && it.flags.isRecArmed }
+    val isRecordingActive = uiState.transport.playState == PlayState.RECORDING ||
+        uiState.transport.playState == PlayState.RECORD_PAUSED
     val scrollableTracks: List<ReaperTrack> = if (settings.pinMasterFader) {
         uiState.channelTracks
     } else {
@@ -119,6 +137,18 @@ fun MixerScreen(
                 onTogglePinMaster = viewModel::togglePinMasterFader
             )
 
+            // Live Recording Floating Quick-Bar (Always visible while recording — zero PC popup!)
+            AnimatedVisibility(visible = isRecordingActive) {
+                LiveRecordingQuickBar(
+                    isPaused = uiState.transport.playState == PlayState.RECORD_PAUSED,
+                    elapsedSeconds = uiState.recordingElapsedSeconds,
+                    armedTrackCount = armedTrackCount,
+                    onSave = { viewModel.saveRecordingTake(showUndoSnackbar = false) },
+                    onRequestDiscard = { showQuickDiscardConfirm = true },
+                    onRetake = viewModel::retakeRecording
+                )
+            }
+
             // Subtle reconnection / error ribbon if offline while showing cached tracks
             if (uiState.connectionStatus != ConnectionStatus.CONNECTED && uiState.tracks.isNotEmpty()) {
                 val bannerColor = if (uiState.connectionStatus == ConnectionStatus.RECONNECTING) {
@@ -170,11 +200,14 @@ fun MixerScreen(
                         onClearLoop = viewModel::clearLoopRange,
                         onToggleRepeat = viewModel::toggleRepeat,
                         onRefreshTimeline = viewModel::refreshTimeline,
+                        onViewportSettled = viewModel::requestTimelinePeaks,
                         onOpenBridgeSetup = viewModel::openBridgeSetupDialog,
                         onTrackHeaderClick = viewModel::openChannelDetail,
                         onMuteToggle = viewModel::toggleTrackMute,
                         onSoloToggle = viewModel::toggleTrackSolo,
-                        onJumpToPosition = viewModel::jumpToPosition
+                        onJumpToPosition = viewModel::jumpToPosition,
+                        onEditMarkerOrRegion = viewModel::editMarkerOrRegion,
+                        onDeleteMarkerOrRegion = viewModel::deleteMarkerOrRegion
                     )
                 } else {
                     Row(
@@ -374,7 +407,7 @@ fun MixerScreen(
             }
         }
 
-        // Transient status toast overlay
+        // Transient status toast overlay (with optional actionable UNDO button)
         AnimatedVisibility(
             visible = uiState.statusToastMessage != null && uiState.addedFxBanner == null,
             enter = fadeIn(),
@@ -383,12 +416,14 @@ fun MixerScreen(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 16.dp, start = 16.dp, end = 16.dp)
         ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(StudioColors.ElevatedSurface)
                     .border(1.dp, StudioColors.SelectedAccent.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = uiState.statusToastMessage.orEmpty(),
@@ -396,6 +431,27 @@ fun MixerScreen(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
                 )
+                if (uiState.statusToastUndoAction) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(StudioColors.PhosphorAmber.copy(alpha = 0.2f))
+                            .border(1.dp, StudioColors.PhosphorAmber, RoundedCornerShape(5.dp))
+                            .clickable {
+                                viewModel.undo()
+                                viewModel.dismissToast()
+                            }
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "UNDO",
+                            color = StudioColors.PhosphorAmber,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
     }
@@ -456,16 +512,72 @@ fun MixerScreen(
         )
     }
 
-    // --- Markers & Regions Sheet ---
+    // --- Markers & Regions Sheet (Complete CRUD) ---
     if (uiState.isMarkersSheetOpen) {
         MarkersRegionsSheet(
             markers = uiState.markers,
             regions = uiState.regions,
             currentPositionSeconds = uiState.transport.positionSeconds,
+            hasLoopRange = uiState.effectiveLoopRange != null,
+            isBridgeOnline = uiState.bridgeState.isOnline,
             onDismiss = viewModel::closeMarkersSheet,
             onRefresh = viewModel::refreshMarkersAndRegions,
             onAddMarkerHere = viewModel::addMarkerAtPlayhead,
+            onAddMarkerDetails = viewModel::addMarkerWithDetails,
+            onAddRegionFromLoop = viewModel::addRegionFromLoop,
+            onEditMarkerOrRegion = viewModel::editMarkerOrRegion,
+            onDeleteMarkerOrRegion = viewModel::deleteMarkerOrRegion,
             onJumpToPosition = viewModel::jumpToPosition
+        )
+    }
+
+    // --- Mobile Recording Review Dialog (Bypasses PC Save/Delete Popup) ---
+    if (uiState.showRecordingReviewDialog) {
+        RecordingReviewDialog(
+            elapsedSeconds = uiState.recordingElapsedSeconds,
+            armedTrackCount = armedTrackCount,
+            onSaveTake = { viewModel.saveRecordingTake(showUndoSnackbar = false) },
+            onDeleteTake = viewModel::discardRecordingTake,
+            onRetake = viewModel::retakeRecording,
+            onResumeRecording = viewModel::resumeRecording,
+            onDismiss = viewModel::dismissRecordingReviewDialog
+        )
+    }
+
+    if (showQuickDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showQuickDiscardConfirm = false },
+            containerColor = StudioColors.ChannelStrip,
+            titleContentColor = StudioColors.TextPrimary,
+            textContentColor = StudioColors.TextPrimary,
+            title = { Text("Discard Recorded Take?", fontWeight = FontWeight.Bold) },
+            text = {
+                ImmersiveWindowEffect()
+                Text(
+                    text = "Stop recording and permanently delete all media recorded in this take? (Bypasses PC dialog.)",
+                    color = StudioColors.TextSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showQuickDiscardConfirm = false
+                        viewModel.discardRecordingTake()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioColors.MuteActive,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("DELETE TAKE", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuickDiscardConfirm = false }) {
+                    Text("Cancel", color = StudioColors.TextSecondary)
+                }
+            }
         )
     }
 
@@ -604,6 +716,16 @@ fun MixerScreen(
             snackbarEvent = uiState.fxEditorSnackbar,
             pinnedParamIndices = pinnedSet,
             hapticEnabled = settings.hapticFeedback,
+            rtaData = uiState.rtaData,
+            rtaEnabled = uiState.rtaEnabled,
+            rtaTapPosition = uiState.rtaTapPosition,
+            rtaTiltEnabled = uiState.rtaTiltEnabled,
+            onToggleRta = viewModel::toggleRtaEnabled,
+            onToggleRtaPosition = viewModel::toggleRtaTapPosition,
+            onToggleRtaTilt = viewModel::toggleRtaTilt,
+            onDynamicsParamDragStart = viewModel::onDynamicsParamDragStart,
+            onDynamicsParamChange = viewModel::onDynamicsParamChange,
+            onDynamicsParamDragEnd = viewModel::onDynamicsParamDragEnd,
             onDismiss = viewModel::closePluginEditor,
             onSnackbarConsumed = viewModel::consumeFxEditorSnackbar,
             onOpenBridgeSetup = {
@@ -784,4 +906,220 @@ private fun EmptyConsoleState(
             }
         }
     }
+}
+
+@Composable
+private fun LiveRecordingQuickBar(
+    isPaused: Boolean,
+    elapsedSeconds: Double,
+    armedTrackCount: Int,
+    onSave: () -> Unit,
+    onRequestDiscard: () -> Unit,
+    onRetake: () -> Unit
+) {
+    val tallyColor = if (isPaused) StudioColors.PhosphorAmber else StudioColors.RecArmActive
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1F0E12))
+            .border(1.dp, tallyColor.copy(alpha = 0.85f))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.FiberManualRecord,
+            contentDescription = "Recording",
+            tint = tallyColor,
+            modifier = Modifier.size(13.dp)
+        )
+        Text(
+            text = if (isPaused) {
+                "REC PAUSED ${AudioMath.formatTransportTime(elapsedSeconds)}"
+            } else {
+                "REC ${AudioMath.formatTransportTime(elapsedSeconds)}"
+            },
+            color = tallyColor,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold
+        )
+        if (armedTrackCount > 0) {
+            Text(
+                text = "• $armedTrackCount ARM",
+                color = StudioColors.TextSecondary,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+
+        RecActionChip(
+            label = "SAVE",
+            accent = StudioColors.PlayActive,
+            icon = Icons.Default.Check,
+            onClick = onSave
+        )
+        RecActionChip(
+            label = "DISCARD",
+            accent = StudioColors.MuteActive,
+            icon = Icons.Default.Delete,
+            onClick = onRequestDiscard
+        )
+        RecActionChip(
+            label = "RETAKE",
+            accent = StudioColors.PhosphorAmber,
+            icon = Icons.Default.Replay,
+            onClick = onRetake
+        )
+    }
+}
+
+@Composable
+private fun RecActionChip(
+    label: String,
+    accent: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(accent.copy(alpha = 0.22f))
+            .border(1.dp, accent, RoundedCornerShape(5.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = accent,
+            modifier = Modifier.size(13.dp)
+        )
+        Text(
+            text = label,
+            color = accent,
+            fontSize = 10.5.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+}
+
+@Composable
+private fun RecordingReviewDialog(
+    elapsedSeconds: Double,
+    armedTrackCount: Int,
+    onSaveTake: () -> Unit,
+    onDeleteTake: () -> Unit,
+    onRetake: () -> Unit,
+    onResumeRecording: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = StudioColors.ChannelStrip,
+        titleContentColor = StudioColors.TextPrimary,
+        textContentColor = StudioColors.TextPrimary,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FiberManualRecord,
+                    contentDescription = null,
+                    tint = StudioColors.RecArmActive,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Recording Review",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            }
+        },
+        text = {
+            ImmersiveWindowEffect()
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Duration: ${AudioMath.formatTransportTime(elapsedSeconds)}  •  Armed Tracks: $armedTrackCount",
+                    color = StudioColors.PhosphorAmber,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "REAPER is paused silently. Choose an action below without touching your computer:",
+                    color = StudioColors.TextSecondary,
+                    fontSize = 12.sp
+                )
+
+                Button(
+                    onClick = onSaveTake,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioColors.PlayActive,
+                        contentColor = Color(0xFF001F12)
+                    ),
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                ) {
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("SAVE TAKE", fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                }
+
+                Button(
+                    onClick = onDeleteTake,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioColors.MuteActive,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("DELETE TAKE", fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                }
+
+                Button(
+                    onClick = onRetake,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioColors.PhosphorAmber,
+                        contentColor = Color(0xFF1A1100)
+                    ),
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                ) {
+                    Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("DELETE & RETAKE", fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                }
+
+                OutlinedButton(
+                    onClick = onResumeRecording,
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = StudioColors.TextPrimary, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("RESUME RECORDING", color = StudioColors.TextPrimary, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {}
+    )
 }

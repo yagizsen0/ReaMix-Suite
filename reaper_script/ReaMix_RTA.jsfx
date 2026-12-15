@@ -1,0 +1,156 @@
+desc:ReaMix RTA (Zero-Latency Tap)
+// ReaMix_RTA v2.10 — Transparent pass-through 4096-pt complex FFT 64-band log RTA + envelope tap via gmem
+// Auto-deployed & auto-upgraded by ReaMix_Bridge.lua v2.10 into Effects/ReaMix/ReaMix_RTA.jsfx
+
+options:gmem=ReaMixRTA
+options:no_meter
+
+@init
+FFT_SIZE = 4096;
+HALF_FFT = 2048;
+FFT_MASK = 4095;
+BINS = 64;
+HOP = 1024;
+
+// Non-overlapping local memory layout
+buf_ring   = 0;      // 0 .. 4095       (4096-sample mono circular buffer)
+buf_win    = 4096;   // 4096 .. 8191    (4096-sample Hann window)
+buf_fft    = 8192;   // 8192 .. 16383   (8192 floats: interleaved complex re, im)
+buf_mag    = 16384;  // 16384 .. 18431  (2048 linear single-sided bin magnitudes)
+buf_smooth = 18432;  // 18432 .. 18495  (64 smoothed band dBFS levels)
+buf_fc     = 18560;  // 18560 .. 18623  (64 log-spaced center frequencies 20 Hz .. 20 kHz)
+buf_flo    = 18624;  // 18624 .. 18687  (64 band lower edges)
+buf_fhi    = 18688;  // 18688 .. 18751  (64 band upper edges)
+
+rpos = 0;
+hop_cnt = 0;
+hb = 0;
+pk_lin = 0.0;
+rms_acc = 0.0;
+rms_cnt = 0;
+
+// Exact 0 dBFS sine calibration: Hann coherent gain = 0.5, single-sided factor = 2.0
+// scale = 2.0 / (4096 * 0.5) = 1.0 / 1024.0
+fft_scale = 1.0 / 1024.0;
+
+i = 0;
+loop(FFT_SIZE,
+  buf_ring[i] = 0.0;
+  buf_win[i] = 0.5 * (1.0 - cos(2.0 * $pi * i / (FFT_SIZE - 1)));
+  i += 1;
+);
+
+f_min = 20.0;
+f_max = 20000.0;
+f_ratio = f_max / f_min; // 1000.0
+
+b = 0;
+loop(BINS,
+  buf_fc[b]  = f_min * pow(f_ratio, b / 63.0);
+  buf_flo[b] = f_min * pow(f_ratio, max(0.0, (b - 0.5) / 63.0));
+  buf_fhi[b] = f_min * pow(f_ratio, min(1.0, (b + 0.5) / 63.0));
+  buf_smooth[b] = -96.0;
+  gmem[10 + b] = -96.0;
+  b += 1;
+);
+
+gmem[0] = 210;
+gmem[1] = -96.0;
+gmem[2] = -96.0;
+gmem[4] = max(srate, 8000);
+
+@sample
+// 100% transparent zero-latency pass-through (spl0 and spl1 are untouched)
+mono = (spl0 + spl1) * 0.5;
+ap = max(abs(spl0), abs(spl1));
+ap > pk_lin ? pk_lin = ap;
+rms_acc += mono * mono;
+rms_cnt += 1;
+
+buf_ring[rpos] = mono;
+rpos = (rpos + 1) & FFT_MASK;
+hop_cnt += 1;
+
+hop_cnt >= HOP ? (
+  hop_cnt = 0;
+
+  // Fill interleaved complex buffer from circular history (oldest sample first)
+  idx = rpos;
+  i = 0;
+  loop(FFT_SIZE,
+    buf_fft[i + i] = buf_ring[idx] * buf_win[i];
+    buf_fft[i + i + 1] = 0.0;
+    idx = (idx + 1) & FFT_MASK;
+    i += 1;
+  );
+
+  // Complex 4096-pt FFT followed immediately by fft_permute to linear frequency order
+  fft(buf_fft, FFT_SIZE);
+  fft_permute(buf_fft, FFT_SIZE);
+
+  buf_mag[0] = 0.0;
+  k = 1;
+  loop(HALF_FFT - 1,
+    re = buf_fft[k + k];
+    im = buf_fft[k + k + 1];
+    buf_mag[k] = sqrt(re * re + im * im) * fft_scale;
+    k += 1;
+  );
+
+  sr_safe = max(srate, 8000);
+  hz_to_bin = FFT_SIZE / sr_safe;
+
+  b = 0;
+  loop(BINS,
+    k_lo_f = buf_flo[b] * hz_to_bin;
+    k_hi_f = buf_fhi[b] * hz_to_bin;
+    k_lo_i = max(1, floor(k_lo_f));
+    k_hi_i = min(HALF_FFT - 1, ceil(k_hi_f));
+
+    floor(k_hi_f) > ceil(k_lo_f) ? (
+      // Multiple FFT bins span this band: peak-preserving max magnitude
+      band_mag = 0.0;
+      k = k_lo_i;
+      loop(k_hi_i - k_lo_i + 1,
+        m = buf_mag[k];
+        m > band_mag ? band_mag = m;
+        k += 1;
+      );
+    ) : (
+      // Narrow low-frequency band (< 1 bin wide): fractional linear interpolation at exact center Hz
+      k_c_f = max(1.0, min(HALF_FFT - 1.0001, buf_fc[b] * hz_to_bin));
+      k0 = floor(k_c_f);
+      k1 = min(HALF_FFT - 1, k0 + 1);
+      frac = k_c_f - k0;
+      band_mag = buf_mag[k0] * (1.0 - frac) + buf_mag[k1] * frac;
+    );
+
+    db = band_mag > 0.00001 ? (20.0 * log10(band_mag)) : -100.0;
+    db = max(-96.0, min(6.0, db));
+
+    prev = buf_smooth[b];
+    db > prev ? (
+      prev = prev + (db - prev) * 0.75;
+    ) : (
+      prev = prev + (db - prev) * 0.18;
+    );
+    buf_smooth[b] = prev;
+    gmem[10 + b] = prev;
+    b += 1;
+  );
+
+  pk_db = pk_lin > 0.00001 ? (20.0 * log10(pk_lin)) : -100.0;
+  rms_lin = rms_cnt > 0 ? sqrt(rms_acc / rms_cnt) : 0.0;
+  rms_db = rms_lin > 0.00001 ? (20.0 * log10(rms_lin)) : -100.0;
+
+  gmem[0] = 210;
+  gmem[1] = max(-96.0, min(6.0, pk_db));
+  gmem[2] = max(-96.0, min(6.0, rms_db));
+  hb += 1;
+  gmem[3] = hb;
+  gmem[4] = sr_safe;
+
+  pk_lin *= 0.45;
+  rms_acc = 0.0;
+  rms_cnt = 0;
+);

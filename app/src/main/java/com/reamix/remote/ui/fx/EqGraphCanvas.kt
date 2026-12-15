@@ -7,12 +7,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +42,9 @@ import androidx.compose.ui.unit.sp
 import com.reamix.remote.data.model.EqMath
 import com.reamix.remote.data.model.EqQMode
 import com.reamix.remote.data.model.MappedEqBand
+import com.reamix.remote.data.model.RtaData
+import com.reamix.remote.data.model.RtaMath
+import com.reamix.remote.data.model.RtaTapPosition
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.ui.theme.recessedGlassBezel
 import kotlin.math.abs
@@ -59,6 +65,13 @@ fun EqGraphCanvas(
     selectedBandIndex: Int,
     maxGainDb: Double,
     hapticEnabled: Boolean,
+    rtaData: RtaData? = null,
+    rtaEnabled: Boolean = true,
+    rtaTapPosition: RtaTapPosition = RtaTapPosition.POST,
+    rtaTiltEnabled: Boolean = true,
+    onToggleRta: () -> Unit = {},
+    onToggleRtaPosition: () -> Unit = {},
+    onToggleRtaTilt: () -> Unit = {},
     onToggleGainScale: () -> Unit,
     onSelectBand: (Int) -> Unit,
     onBandDragStart: (MappedEqBand) -> Unit,
@@ -70,6 +83,7 @@ fun EqGraphCanvas(
     val view = LocalView.current
     val latestBands by rememberUpdatedState(bands)
     val latestMaxGain by rememberUpdatedState(maxGainDb)
+    val latestRtaEnabled by rememberUpdatedState(rtaEnabled)
     val latestHaptic by rememberUpdatedState(hapticEnabled)
     val latestOnSelect by rememberUpdatedState(onSelectBand)
     val latestOnDragStart by rememberUpdatedState(onBandDragStart)
@@ -79,10 +93,40 @@ fun EqGraphCanvas(
 
     var draggingReadout by remember(fxKey) { mutableStateOf<String?>(null) }
 
+    // Pre-allocated RTA paths & soft-decay peak hold array (zero per-frame allocations)
+    val rtaTracePath = remember { Path() }
+    val rtaFillPath = remember { Path() }
+    val rtaPeakPath = remember { Path() }
+    val rtaPeakHold = remember(fxKey, rtaTiltEnabled) { FloatArray(64) { -96f } }
+
+    LaunchedEffect(rtaData?.timestampMs, rtaEnabled, rtaTiltEnabled) {
+        if (!rtaEnabled || rtaData == null) {
+            rtaPeakHold.fill(-96f)
+        } else {
+            val bins = rtaData.binsDb
+            val count = minOf(64, bins.size)
+            val tiltSlope = if (rtaTiltEnabled) RtaMath.DEFAULT_TILT_DB_PER_OCT else 0.0
+            for (i in 0 until count) {
+                val binHz = RtaMath.binCenterFreqHz(i, count, rtaData.freqMinHz, rtaData.freqMaxHz)
+                val cur = RtaMath.applyTiltDb(bins[i], binHz, tiltSlope)
+                val prev = rtaPeakHold[i]
+                rtaPeakHold[i] = if (cur >= prev) cur else (prev - 0.55f).coerceAtLeast(-96f)
+            }
+        }
+    }
+
     val axisPaint = remember {
         Paint().apply {
             isAntiAlias = true
             color = android.graphics.Color.argb(195, 198, 194, 182)
+            typeface = Typeface.MONOSPACE
+        }
+    }
+    val rtaAxisPaint = remember {
+        Paint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.argb(175, 212, 168, 86)
+            textAlign = Paint.Align.LEFT
             typeface = Typeface.MONOSPACE
         }
     }
@@ -116,7 +160,7 @@ fun EqGraphCanvas(
                             val downPos = down.position
 
                             val leftPad = 30.dp.toPx()
-                            val rightPad = 12.dp.toPx()
+                            val rightPad = if (latestRtaEnabled) 24.dp.toPx() else 12.dp.toPx()
                             val topPad = 12.dp.toPx()
                             val bottomPad = 20.dp.toPx()
                             val graphW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
@@ -239,7 +283,7 @@ fun EqGraphCanvas(
                 }
         ) {
             val leftPad = 30.dp.toPx()
-            val rightPad = 12.dp.toPx()
+            val rightPad = if (rtaEnabled) 24.dp.toPx() else 12.dp.toPx()
             val topPad = 12.dp.toPx()
             val bottomPad = 20.dp.toPx()
             val graphW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
@@ -300,6 +344,93 @@ fun EqGraphCanvas(
                         axisPaint
                     )
                 }
+            }
+
+            // 2.5. Universal Real-Time Spectrum Analyzer (64-band log RTA behind EQ curve)
+            // Exact physical binHz -> EqMath.freqToNormalizedX(binHz) X-alignment & independent -90..0 dBFS Y-axis
+            if (rtaEnabled) {
+                rtaAxisPaint.textSize = 7.5.dp.toPx()
+                val rightAxisX = leftPad + graphW + 3.dp.toPx()
+                listOf(0f, -30f, -60f, -90f).forEach { dbfs ->
+                    val ry = topPad + RtaMath.dbfsToNormalizedY(dbfs) * graphH
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "${dbfs.toInt()}",
+                        rightAxisX,
+                        ry + rtaAxisPaint.textSize * 0.35f,
+                        rtaAxisPaint
+                    )
+                }
+            }
+
+            if (rtaEnabled && rtaData != null && rtaData.binsDb.size >= 2) {
+                val bins = rtaData.binsDb
+                val binCount = minOf(64, bins.size)
+                val bottomY = topPad + graphH
+                val tiltSlope = if (rtaTiltEnabled) RtaMath.DEFAULT_TILT_DB_PER_OCT else 0.0
+                fun dbToRtaY(db: Float): Float =
+                    topPad + RtaMath.dbfsToNormalizedY(db, RtaMath.DEFAULT_MIN_DBFS, RtaMath.DEFAULT_MAX_DBFS) * graphH
+
+                rtaTracePath.reset()
+                rtaFillPath.reset()
+                rtaPeakPath.reset()
+
+                val f0 = RtaMath.binCenterFreqHz(0, binCount, rtaData.freqMinHz, rtaData.freqMaxHz)
+                var prevX = leftPad + EqMath.freqToNormalizedX(f0) * graphW
+                var prevY = dbToRtaY(RtaMath.applyTiltDb(bins[0], f0, tiltSlope))
+                var prevPeakY = dbToRtaY(rtaPeakHold[0])
+                rtaTracePath.moveTo(prevX, prevY)
+                rtaFillPath.moveTo(prevX, bottomY)
+                rtaFillPath.lineTo(prevX, prevY)
+                rtaPeakPath.moveTo(prevX, prevPeakY)
+
+                for (i in 1 until binCount) {
+                    val binHz = RtaMath.binCenterFreqHz(i, binCount, rtaData.freqMinHz, rtaData.freqMaxHz)
+                    val curX = leftPad + EqMath.freqToNormalizedX(binHz) * graphW
+                    val curY = dbToRtaY(RtaMath.applyTiltDb(bins[i], binHz, tiltSlope))
+                    val curPeakY = dbToRtaY(rtaPeakHold[i])
+                    val midX = (prevX + curX) * 0.5f
+                    val midY = (prevY + curY) * 0.5f
+                    val midPeakY = (prevPeakY + curPeakY) * 0.5f
+                    rtaTracePath.quadraticTo(prevX, prevY, midX, midY)
+                    rtaFillPath.quadraticTo(prevX, prevY, midX, midY)
+                    rtaPeakPath.quadraticTo(prevX, prevPeakY, midX, midPeakY)
+                    prevX = curX
+                    prevY = curY
+                    prevPeakY = curPeakY
+                }
+                rtaTracePath.lineTo(prevX, prevY)
+                rtaFillPath.lineTo(prevX, prevY)
+                rtaFillPath.lineTo(prevX, bottomY)
+                rtaFillPath.close()
+                rtaPeakPath.lineTo(prevX, prevPeakY)
+
+                val rtaTint = if (rtaTapPosition == RtaTapPosition.PRE) {
+                    StudioColors.PhosphorAmber
+                } else {
+                    StudioColors.SelectedAccent
+                }
+                drawPath(
+                    path = rtaFillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            rtaTint.copy(alpha = 0.25f),
+                            rtaTint.copy(alpha = 0.08f),
+                            rtaTint.copy(alpha = 0.01f)
+                        ),
+                        startY = topPad,
+                        endY = bottomY
+                    )
+                )
+                drawPath(
+                    path = rtaPeakPath,
+                    color = rtaTint.copy(alpha = 0.34f),
+                    style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = rtaTracePath,
+                    color = rtaTint.copy(alpha = 0.72f),
+                    style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
             }
 
             // 3. Selected band individual highlight curve (only when enabled)
@@ -452,24 +583,114 @@ fun EqGraphCanvas(
             )
         }
 
-        // Top-right ±12 dB / ±18 dB / ±30 dB Scale Toggle Pill
-        Box(
+        // Top-right Compact Rack Toggle Pills: RTA ON/OFF, PRE/POST, and ±dB Scale
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 8.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(StudioColors.ElevatedSurface.copy(alpha = 0.92f))
-                .border(1.dp, StudioColors.SurfaceHighlight, RoundedCornerShape(4.dp))
-                .clickable(onClick = onToggleGainScale)
-                .padding(horizontal = 7.dp, vertical = 3.dp)
+                .padding(top = 6.dp, end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "\u00B1${maxGainDb.toInt()} dB",
-                color = StudioColors.PhosphorAmber,
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(
+                        if (rtaEnabled) StudioColors.SelectedAccent.copy(alpha = 0.18f)
+                        else StudioColors.ElevatedSurface.copy(alpha = 0.90f)
+                    )
+                    .border(
+                        1.dp,
+                        if (rtaEnabled) StudioColors.SelectedAccent.copy(alpha = 0.75f)
+                        else StudioColors.SurfaceHighlight,
+                        RoundedCornerShape(4.dp)
+                    )
+                    .clickable(onClick = onToggleRta)
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = if (rtaEnabled) "RTA ON" else "RTA OFF",
+                    color = if (rtaEnabled) StudioColors.SelectedAccent else StudioColors.TextMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (rtaEnabled) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (rtaTapPosition == RtaTapPosition.PRE) {
+                                StudioColors.PhosphorAmber.copy(alpha = 0.18f)
+                            } else {
+                                StudioColors.ElevatedSurface.copy(alpha = 0.92f)
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            if (rtaTapPosition == RtaTapPosition.PRE) {
+                                StudioColors.PhosphorAmber.copy(alpha = 0.75f)
+                            } else {
+                                StudioColors.SurfaceHighlight
+                            },
+                            RoundedCornerShape(4.dp)
+                        )
+                        .clickable(onClick = onToggleRtaPosition)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = rtaTapPosition.label,
+                        color = if (rtaTapPosition == RtaTapPosition.PRE) {
+                            StudioColors.PhosphorAmber
+                        } else {
+                            StudioColors.TextPrimary
+                        },
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(
+                            if (rtaTiltEnabled) StudioColors.PhosphorAmber.copy(alpha = 0.16f)
+                            else StudioColors.ElevatedSurface.copy(alpha = 0.92f)
+                        )
+                        .border(
+                            1.dp,
+                            if (rtaTiltEnabled) StudioColors.PhosphorAmber.copy(alpha = 0.70f)
+                            else StudioColors.SurfaceHighlight,
+                            RoundedCornerShape(4.dp)
+                        )
+                        .clickable(onClick = onToggleRtaTilt)
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (rtaTiltEnabled) "+3dB/o" else "FLAT",
+                        color = if (rtaTiltEnabled) StudioColors.PhosphorAmber else StudioColors.TextSecondary,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(StudioColors.ElevatedSurface.copy(alpha = 0.92f))
+                    .border(1.dp, StudioColors.SurfaceHighlight, RoundedCornerShape(4.dp))
+                    .clickable(onClick = onToggleGainScale)
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "\u00B1${maxGainDb.toInt()} dB",
+                    color = StudioColors.PhosphorAmber,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
         // Floating Live Readout Pill at Top-Center while dragging

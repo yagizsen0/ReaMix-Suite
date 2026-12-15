@@ -66,12 +66,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.reamix.remote.data.model.BipolarChannelPeaks
 import com.reamix.remote.data.model.ReaperMarker
 import com.reamix.remote.data.model.ReaperRegion
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.data.model.TimelineMediaItem
+import com.reamix.remote.data.model.TimelineMediaType
+import com.reamix.remote.ui.mixer.MarkerRegionEditDialog
+import com.reamix.remote.ui.mixer.MarkerRegionEditTarget
 import com.reamix.remote.ui.theme.StudioColors
 import com.reamix.remote.viewmodel.MixerUiState
+import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -108,11 +113,14 @@ fun TimelineScreen(
     onClearLoop: () -> Unit,
     onToggleRepeat: () -> Unit,
     onRefreshTimeline: () -> Unit,
+    onViewportSettled: (viewStartSec: Double, viewEndSec: Double, targetCols: Int) -> Unit = { _, _, _ -> },
     onOpenBridgeSetup: () -> Unit,
     onTrackHeaderClick: (Int) -> Unit,
     onMuteToggle: (Int) -> Unit,
     onSoloToggle: (Int) -> Unit,
     onJumpToPosition: (Double) -> Unit,
+    onEditMarkerOrRegion: (Int, Boolean, Int, Double, Double, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteMarkerOrRegion: (Int, Boolean, Int, Double, String) -> Unit = { _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
@@ -123,6 +131,7 @@ fun TimelineScreen(
     var scrollOffsetSec by remember { mutableFloatStateOf(0f) }
     var followPlayhead by remember { mutableStateOf(true) }
     var viewportWidthPx by remember { mutableFloatStateOf(800f) }
+    var editingRulerMarker by remember { mutableStateOf<MarkerRegionEditTarget?>(null) }
 
     val channelTracks = uiState.channelTracks
     val timelineData = uiState.timelineData
@@ -143,6 +152,9 @@ fun TimelineScreen(
         max(playheadSec + 10.0, 60.0)
     ) + 12.0
 
+    val latestOnViewportSettled by rememberUpdatedState(onViewportSettled)
+    val lastPeaksReqState = remember { DoubleArray(3) { -1.0 } } // [start, end, cols]
+
     // Auto-follow playhead during playback
     LaunchedEffect(playheadSec, followPlayhead, pixelsPerSecond, viewportWidthPx) {
         if (!followPlayhead || viewportWidthPx <= 0f) return@LaunchedEffect
@@ -151,6 +163,34 @@ fun TimelineScreen(
         if (playheadF < scrollOffsetSec || playheadF > scrollOffsetSec + visibleSpanSec * 0.85f) {
             val target = (playheadF - visibleSpanSec * 0.25f).coerceAtLeast(0f)
             scrollOffsetSec = target
+        }
+    }
+
+    // Zoom-adaptive high-resolution peak refresh 150ms after pinch-zoom or scroll settles
+    LaunchedEffect(
+        scrollOffsetSec,
+        pixelsPerSecond,
+        viewportWidthPx,
+        uiState.bridgeState.isOnline,
+        timelineData?.timestampMs
+    ) {
+        if (!uiState.bridgeState.isOnline || viewportWidthPx <= 0f || timelineData == null) {
+            return@LaunchedEffect
+        }
+        delay(150L)
+        val viewStart = scrollOffsetSec.toDouble().coerceAtLeast(0.0)
+        val visibleSpan = (viewportWidthPx / pixelsPerSecond).toDouble().coerceAtLeast(0.5)
+        val viewEnd = viewStart + visibleSpan
+        val targetCols = (viewportWidthPx / 2.2f).toInt().coerceIn(320, 480)
+        val changed = lastPeaksReqState[0] < 0.0 ||
+            abs(viewStart - lastPeaksReqState[0]) > visibleSpan * 0.04 ||
+            abs(viewEnd - lastPeaksReqState[1]) > visibleSpan * 0.04 ||
+            abs(targetCols - lastPeaksReqState[2]) > 24.0
+        if (changed) {
+            lastPeaksReqState[0] = viewStart
+            lastPeaksReqState[1] = viewEnd
+            lastPeaksReqState[2] = targetCols.toDouble()
+            latestOnViewportSettled(viewStart, viewEnd, targetCols)
         }
     }
 
@@ -402,6 +442,19 @@ fun TimelineScreen(
                         onJumpToPosition = { pos ->
                             hapticTap { onJumpToPosition(pos) }
                         },
+                        onLongPressMarker = { marker ->
+                            hapticTap {
+                                editingRulerMarker = MarkerRegionEditTarget(
+                                    enumIndex = marker.enumIndex,
+                                    isRegion = false,
+                                    id = marker.id,
+                                    startSeconds = marker.positionSeconds,
+                                    endSeconds = marker.positionSeconds,
+                                    name = marker.name,
+                                    colorArgb = marker.colorArgb
+                                )
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(RULER_HEIGHT_DP)
@@ -445,6 +498,35 @@ fun TimelineScreen(
                 }
             }
         }
+    }
+
+    editingRulerMarker?.let { target ->
+        MarkerRegionEditDialog(
+            target = target,
+            onDismiss = { editingRulerMarker = null },
+            onSave = { newName, hexColor ->
+                editingRulerMarker = null
+                onEditMarkerOrRegion(
+                    target.enumIndex,
+                    target.isRegion,
+                    target.id,
+                    target.startSeconds,
+                    target.endSeconds,
+                    newName,
+                    hexColor
+                )
+            },
+            onDelete = {
+                editingRulerMarker = null
+                onDeleteMarkerOrRegion(
+                    target.enumIndex,
+                    target.isRegion,
+                    target.id,
+                    target.startSeconds,
+                    target.name
+                )
+            }
+        )
     }
 }
 
@@ -567,6 +649,7 @@ private fun TimelineRuler(
     onLoopDragMove: (Double, Double) -> Unit,
     onLoopDragEnd: (Double, Double) -> Unit,
     onJumpToPosition: (Double) -> Unit,
+    onLongPressMarker: (ReaperMarker) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val latestOffset by rememberUpdatedState(scrollOffsetSec)
@@ -581,6 +664,7 @@ private fun TimelineRuler(
     val latestOnLoopMove by rememberUpdatedState(onLoopDragMove)
     val latestOnLoopEnd by rememberUpdatedState(onLoopDragEnd)
     val latestOnJump by rememberUpdatedState(onJumpToPosition)
+    val latestOnLongPressMarker by rememberUpdatedState(onLongPressMarker)
 
     val timeLabelPaint = remember {
         Paint().apply {
@@ -632,6 +716,7 @@ private fun TimelineRuler(
                         var currentSec = xToSec(downPos.x)
                         var loopS = curLoop?.first ?: 0.0
                         var loopE = curLoop?.second ?: 0.0
+                        val downTimeMs = System.currentTimeMillis()
 
                         while (true) {
                             val ev = awaitPointerEvent()
@@ -642,7 +727,7 @@ private fun TimelineRuler(
                             }
                             val delta = change.position - change.previousPosition
                             moved += abs(delta.x) + abs(delta.y)
-                            if (!startedDrag && moved > 4f) {
+                            if (!startedDrag && moved > 6f) {
                                 startedDrag = true
                                 if (dragMode == RulerDragMode.SCRUB) latestOnScrubStart() else latestOnLoopStart()
                             }
@@ -669,7 +754,8 @@ private fun TimelineRuler(
                                 RulerDragMode.LOOP_START, RulerDragMode.LOOP_END -> latestOnLoopEnd(loopS, loopE)
                             }
                         } else {
-                            // Single tap on ruler: check Region band (top) or Marker flag, otherwise seek!
+                            // Single tap or long-press on ruler: check Region band (top) or Marker flag, otherwise seek!
+                            val holdDurationMs = System.currentTimeMillis() - downTimeMs
                             val regionRowBottom = size.height * 0.36f
                             val tappedSec = xToSec(downPos.x)
                             val hitRegion = if (downPos.y <= regionRowBottom) {
@@ -677,9 +763,10 @@ private fun TimelineRuler(
                             } else null
 
                             val hitMarker = latestMarkers.minByOrNull { abs(secToX(it.positionSeconds) - downPos.x) }
-                                ?.takeIf { abs(secToX(it.positionSeconds) - downPos.x) <= 18.dp.toPx() }
+                                ?.takeIf { abs(secToX(it.positionSeconds) - downPos.x) <= 22.dp.toPx() }
 
                             when {
+                                hitMarker != null && holdDurationMs >= 420L -> latestOnLongPressMarker(hitMarker)
                                 hitRegion != null -> latestOnJump(hitRegion.startSeconds)
                                 hitMarker != null -> latestOnJump(hitMarker.positionSeconds)
                                 else -> latestOnScrubEnd(tappedSec)
@@ -897,6 +984,17 @@ private fun TimelineLanesCanvas(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
     }
+    val clipBadgePaint = remember {
+        Paint().apply {
+            isAntiAlias = true
+            color = android.graphics.Color.argb(200, 210, 222, 236)
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+    }
+    // Pre-allocated waveform paths reused across clips for locked 60fps zoom & scroll
+    val waveformFillPath = remember { Path() }
+    val waveformTopPath = remember { Path() }
 
     Canvas(
         modifier = modifier
@@ -968,14 +1066,18 @@ private fun TimelineLanesCanvas(
             }
         }
 
-        // 3. Media Items / Clips on each track lane
-        clipLabelPaint.textSize = 10.dp.toPx()
-        val clipPadV = 5.dp.toPx()
+        // 3. Media Items / Clips on each track lane (with Audio Waveforms & MIDI Note Previews)
+        clipLabelPaint.textSize = 9.5.dp.toPx()
+        clipBadgePaint.textSize = 7.5.dp.toPx()
+        val clipPadV = 4.dp.toPx()
+        val headerH = 15.dp.toPx()
         val corner = CornerRadius(5.dp.toPx(), 5.dp.toPx())
 
         tracks.forEachIndexed { rowIdx, track ->
             val topY = rowIdx * laneH + clipPadV
-            val clipH = (laneH - clipPadV * 2f).coerceAtLeast(8f)
+            val clipH = (laneH - clipPadV * 2f).coerceAtLeast(12f)
+            val bodyTop = topY + headerH
+            val bodyH = (clipH - headerH - 2.dp.toPx()).coerceAtLeast(4f)
             val trackDefaultColor = track.colorArgb?.let { Color(it) } ?: Color(0xFF3E6B89)
             val items = itemsByTrackIndex[track.index].orEmpty()
 
@@ -984,31 +1086,219 @@ private fun TimelineLanesCanvas(
                 val x2 = secToX(item.endSeconds)
                 if (x2 < 0f || x1 > w) return@forEach
 
+                val fullItemW = (x2 - x1).coerceAtLeast(1f)
                 val drawLeft = x1.coerceAtLeast(-2f)
                 val drawRight = x2.coerceAtMost(w + 2f)
                 val drawW = (drawRight - drawLeft).coerceAtLeast(2.dp.toPx())
 
                 val baseColor = item.colorArgb?.let { Color(it) } ?: trackDefaultColor
-                val fillAlpha = if (item.isMuted || track.flags.isMuted) 0.25f else 0.72f
+                val isDimmed = item.isMuted || track.flags.isMuted
 
+                // Compute clip luminance to auto-choose high-contrast REAPER-style waveform color
+                val bodyAlpha = if (isDimmed) 0.14f else 0.30f
+                val bgR = 0.067f * (1f - bodyAlpha) + baseColor.red * bodyAlpha
+                val bgG = 0.075f * (1f - bodyAlpha) + baseColor.green * bodyAlpha
+                val bgB = 0.094f * (1f - bodyAlpha) + baseColor.blue * bodyAlpha
+                val clipLuma = 0.299f * bgR + 0.587f * bgG + 0.114f * bgB
+                val baseLuma = 0.299f * baseColor.red + 0.587f * baseColor.green + 0.114f * baseColor.blue
+                val useDarkWaveform = !isDimmed && (clipLuma > 0.42f || (baseLuma > 0.72f && bodyAlpha >= 0.28f))
+                val waveStrokeColor = when {
+                    isDimmed -> Color(0xFF9AA3B2).copy(alpha = 0.42f)
+                    useDarkWaveform -> Color(0xFF101319).copy(alpha = 0.92f)
+                    else -> Color(
+                        red = (0.86f * 0.78f + baseColor.red * 0.22f).coerceIn(0f, 1f),
+                        green = (0.90f * 0.78f + baseColor.green * 0.22f).coerceIn(0f, 1f),
+                        blue = (0.95f * 0.78f + baseColor.blue * 0.22f).coerceIn(0f, 1f),
+                        alpha = 0.94f
+                    )
+                }
+                val zeroLineColor = if (useDarkWaveform) {
+                    Color.Black.copy(alpha = 0.22f)
+                } else {
+                    Color.White.copy(alpha = if (isDimmed) 0.08f else 0.20f)
+                }
+
+                // Recessed clip body so crisp REAPER-style waveforms & MIDI notes pop clearly
                 drawRoundRect(
-                    color = baseColor.copy(alpha = fillAlpha),
+                    color = baseColor.copy(alpha = bodyAlpha),
                     topLeft = Offset(drawLeft, topY),
                     size = Size(drawW, clipH),
                     cornerRadius = corner
                 )
 
-                // Top crisp accent header strip inside clip
+                // Top readable dark-tinted clip header strip
                 drawRoundRect(
-                    color = baseColor.copy(alpha = if (item.isMuted) 0.35f else 0.98f),
+                    color = Color(0xFF0C0F14).copy(alpha = if (isDimmed) 0.55f else 0.76f),
                     topLeft = Offset(drawLeft, topY),
-                    size = Size(drawW, 4.dp.toPx()),
+                    size = Size(drawW, headerH),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                )
+                drawRoundRect(
+                    color = baseColor.copy(alpha = if (isDimmed) 0.35f else 0.95f),
+                    topLeft = Offset(drawLeft, topY),
+                    size = Size(drawW, 2.5.dp.toPx()),
                     cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                 )
 
-                // Diagonal hatch stripes for muted clips
-                if (item.isMuted) {
-                    clipRect(left = drawLeft, top = topY, right = drawLeft + drawW, bottom = topY + clipH) {
+                // Render Audio Waveform (Bipolar Mono / Stereo L+R or legacy fallback) OR MIDI Note Bars
+                clipRect(
+                    left = drawLeft + 1f,
+                    top = bodyTop,
+                    right = (drawLeft + drawW - 1f).coerceAtLeast(drawLeft + 1f),
+                    bottom = topY + clipH - 1f
+                ) {
+                    if (item.mediaType == TimelineMediaType.AUDIO && item.hasBipolarPeaks && drawW >= 4f) {
+                        val peaksL = item.peaksLeft!!
+                        val peaksR = item.peaksRight
+                        val isStereo = item.channelCount >= 2 && peaksR != null && peaksR.isNotEmpty
+                        val wsX = secToX(item.peakWindowStartSeconds)
+                        val weX = secToX(item.peakWindowEndSeconds)
+                        val sliceW = (weX - wsX).coerceAtLeast(1f)
+
+                        fun drawBipolarLane(
+                            peaks: BipolarChannelPeaks,
+                            laneTop: Float,
+                            laneHeight: Float
+                        ) {
+                            val cols = peaks.columnCount
+                            if (cols <= 0) return
+                            val midY = laneTop + laneHeight * 0.5f
+                            val halfH = (laneHeight * 0.46f).coerceAtLeast(1f)
+                            val colStepPx = sliceW / cols.toFloat()
+                            val strokeW = max(1f, colStepPx * 1.05f)
+
+                            // Faint zero-crossing center hairline
+                            drawLine(
+                                color = zeroLineColor,
+                                start = Offset(drawLeft, midY),
+                                end = Offset(drawLeft + drawW, midY),
+                                strokeWidth = 0.65.dp.toPx()
+                            )
+
+                            val visStartCol = floor(((drawLeft - 2f - wsX) / colStepPx).toDouble())
+                                .toInt()
+                                .coerceIn(0, cols - 1)
+                            val visEndCol = ceil(((drawRight + 2f - wsX) / colStepPx).toDouble())
+                                .toInt()
+                                .coerceIn(visStartCol, cols - 1)
+
+                            val maxArr = peaks.maxPeaks
+                            val minArr = peaks.minPeaks
+                            for (c in visStartCol..visEndCol) {
+                                val cx = wsX + (c + 0.5f) * colStepPx
+                                val yMax = midY - maxArr[c] * halfH
+                                val yMin = midY - minArr[c] * halfH
+                                val span = abs(yMin - yMax)
+                                if (span < 1.1f) {
+                                    drawLine(
+                                        color = waveStrokeColor.copy(alpha = waveStrokeColor.alpha * 0.55f),
+                                        start = Offset(cx, midY - 0.55f),
+                                        end = Offset(cx, midY + 0.55f),
+                                        strokeWidth = strokeW
+                                    )
+                                } else {
+                                    drawLine(
+                                        color = waveStrokeColor,
+                                        start = Offset(cx, yMax),
+                                        end = Offset(cx, yMin),
+                                        strokeWidth = strokeW
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isStereo) {
+                            val halfBody = bodyH * 0.5f
+                            val dividerY = bodyTop + halfBody
+                            drawBipolarLane(peaksL, bodyTop, halfBody - 0.5f)
+                            drawBipolarLane(peaksR!!, dividerY + 0.5f, halfBody - 0.5f)
+                            // Subtle L/R stereo lane divider
+                            drawLine(
+                                color = Color.Black.copy(alpha = if (useDarkWaveform) 0.25f else 0.42f),
+                                start = Offset(drawLeft, dividerY),
+                                end = Offset(drawLeft + drawW, dividerY),
+                                strokeWidth = 0.75.dp.toPx()
+                            )
+                        } else {
+                            drawBipolarLane(peaksL, bodyTop, bodyH)
+                        }
+                    } else if (item.mediaType == TimelineMediaType.AUDIO && item.waveformAmplitudes.isNotEmpty() && drawW >= 6f) {
+                        val amps = item.waveformAmplitudes
+                        val binCount = amps.size
+                        val midY = bodyTop + bodyH * 0.5f
+                        val maxHalfH = bodyH * 0.46f
+
+                        waveformFillPath.reset()
+                        waveformTopPath.reset()
+
+                        for (i in 0 until binCount) {
+                            val tFrac = if (binCount > 1) i.toFloat() / (binCount - 1) else 0.5f
+                            val px = x1 + tFrac * fullItemW
+                            val halfAmp = (amps[i] * maxHalfH).coerceAtLeast(0.8f)
+                            if (i == 0) {
+                                waveformFillPath.moveTo(px, midY - halfAmp)
+                                waveformTopPath.moveTo(px, midY - halfAmp)
+                            } else {
+                                waveformFillPath.lineTo(px, midY - halfAmp)
+                                waveformTopPath.lineTo(px, midY - halfAmp)
+                            }
+                        }
+                        for (i in binCount - 1 downTo 0) {
+                            val tFrac = if (binCount > 1) i.toFloat() / (binCount - 1) else 0.5f
+                            val px = x1 + tFrac * fullItemW
+                            val halfAmp = (amps[i] * maxHalfH).coerceAtLeast(0.8f)
+                            waveformFillPath.lineTo(px, midY + halfAmp)
+                        }
+                        waveformFillPath.close()
+
+                        drawPath(
+                            path = waveformFillPath,
+                            color = baseColor.copy(alpha = if (isDimmed) 0.22f else 0.62f)
+                        )
+                        drawPath(
+                            path = waveformTopPath,
+                            color = baseColor.copy(alpha = if (isDimmed) 0.35f else 0.96f),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                        drawLine(
+                            color = Color.White.copy(alpha = if (isDimmed) 0.08f else 0.22f),
+                            start = Offset(drawLeft, midY),
+                            end = Offset(drawLeft + drawW, midY),
+                            strokeWidth = 0.7.dp.toPx()
+                        )
+                    } else if (item.mediaType == TimelineMediaType.MIDI && item.midiNotes.isNotEmpty() && drawW >= 6f) {
+                        val lowP = min(item.midiPitchMin, item.midiPitchMax - 12).coerceAtLeast(0)
+                        val highP = max(item.midiPitchMax, item.midiPitchMin + 12).coerceAtMost(127)
+                        val spanP = (highP - lowP).coerceAtLeast(12).toFloat()
+                        val noteH = (bodyH / (spanP + 2f)).coerceIn(2.dp.toPx(), 5.5.dp.toPx())
+                        val noteColor = if (isDimmed) baseColor.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.88f)
+                        val noteBorder = baseColor.copy(alpha = if (isDimmed) 0.3f else 0.95f)
+
+                        item.midiNotes.forEach { note ->
+                            val nx1 = x1 + note.startNorm * fullItemW
+                            val nx2 = x1 + note.endNorm * fullItemW
+                            if (nx2 < drawLeft || nx1 > drawRight) return@forEach
+                            val nw = (nx2 - nx1).coerceAtLeast(2.dp.toPx())
+                            val pitchFrac = ((note.pitch - lowP) / spanP).coerceIn(0f, 1f)
+                            val ny = bodyTop + (1f - pitchFrac) * (bodyH - noteH)
+                            drawRoundRect(
+                                color = noteColor,
+                                topLeft = Offset(nx1, ny),
+                                size = Size(nw, noteH),
+                                cornerRadius = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+                            )
+                            drawRoundRect(
+                                color = noteBorder,
+                                topLeft = Offset(nx1, ny),
+                                size = Size(nw, noteH),
+                                cornerRadius = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx()),
+                                style = Stroke(width = 0.6.dp.toPx())
+                            )
+                        }
+                    }
+
+                    // Diagonal hatch stripes for muted clips
+                    if (item.isMuted) {
                         val stripeGap = 10.dp.toPx()
                         var sx = drawLeft - clipH
                         while (sx < drawLeft + drawW + clipH) {
@@ -1025,26 +1315,48 @@ private fun TimelineLanesCanvas(
 
                 // Clip border
                 drawRoundRect(
-                    color = baseColor.copy(alpha = if (item.isMuted) 0.4f else 0.95f),
+                    color = baseColor.copy(alpha = if (isDimmed) 0.42f else 0.92f),
                     topLeft = Offset(drawLeft, topY),
                     size = Size(drawW, clipH),
                     cornerRadius = corner,
                     style = Stroke(width = 1.dp.toPx())
                 )
 
-                // Clip / Take name text
-                if (drawW > 22.dp.toPx() && item.name.isNotBlank()) {
-                    clipRect(
-                        left = drawLeft + 4.dp.toPx(),
-                        top = topY,
-                        right = drawLeft + drawW - 4.dp.toPx(),
-                        bottom = topY + clipH
-                    ) {
+                // Clip / Take name text, optional item gain tag (e.g., [+3.5 dB]), & WAV/MIDI badge inside top header strip
+                if (drawW > 22.dp.toPx()) {
+                    val showBadge = drawW > 68.dp.toPx() && item.mediaType != TimelineMediaType.UNKNOWN
+                    val rightLimit = if (showBadge) drawLeft + drawW - 28.dp.toPx() else drawLeft + drawW - 4.dp.toPx()
+                    val gainTag = item.gainDb?.takeIf { abs(it) > 0.1 }?.let { g ->
+                        if (g > 0.0) String.format(Locale.US, " [+%.1f dB]", g)
+                        else String.format(Locale.US, " [%.1f dB]", g)
+                    }.orEmpty()
+                    val headerText = buildString {
+                        if (item.isMuted) append("[M] ")
+                        append(item.name)
+                        if (gainTag.isNotEmpty()) append(gainTag)
+                    }
+                    if (headerText.isNotBlank() && rightLimit > drawLeft + 8.dp.toPx()) {
+                        clipRect(
+                            left = drawLeft + 4.dp.toPx(),
+                            top = topY,
+                            right = rightLimit,
+                            bottom = topY + headerH
+                        ) {
+                            drawContext.canvas.nativeCanvas.drawText(
+                                headerText,
+                                drawLeft + 5.dp.toPx(),
+                                topY + headerH - 3.dp.toPx(),
+                                clipLabelPaint
+                            )
+                        }
+                    }
+                    if (showBadge) {
+                        val tag = if (item.mediaType == TimelineMediaType.MIDI) "MIDI" else "WAV"
                         drawContext.canvas.nativeCanvas.drawText(
-                            if (item.isMuted) "[M] ${item.name}" else item.name,
-                            drawLeft + 5.dp.toPx(),
-                            topY + 17.dp.toPx(),
-                            clipLabelPaint
+                            tag,
+                            drawLeft + drawW - 4.dp.toPx(),
+                            topY + headerH - 3.5.dp.toPx(),
+                            clipBadgePaint
                         )
                     }
                 }

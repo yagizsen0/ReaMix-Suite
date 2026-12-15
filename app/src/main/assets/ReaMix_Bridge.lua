@@ -1,42 +1,44 @@
--- ReaMix_Bridge.lua (v2.8)
+-- ReaMix_Bridge.lua (v2.10)
 -- Companion background ReaScript for ReaMix Remote (Android)
 -- Communicates over REAPER's existing built-in Web Control Interface (WebRC)
 -- using native EXTSTATE commands — zero extra network ports or servers required.
 --
--- Features (v2.8):
+-- Features (v2.10):
+--   - Bulletproof User-Index & GUID FX Resolution (RTA never shifts indices or breaks FX bypass)
+--   - Accurate 4096-pt Complex FFT 64-band Log RTA (auto-upgraded ReaMix_RTA.jsfx v2.10 + gmem)
+--   - Viewport-Aware High-Resolution Bipolar Mono/Stereo Timeline Waveforms (GET_TIMELINE_PEAKS)
+--   - Core Dynamics Plugin Detection & Calibration (Compressor, Gate, Limiter + native GainReduction_dB)
+--   - Complete Marker & Region CRUD (GET_MARKERS, ADD_MARKER, ADD_REGION, EDIT_MARKER, DELETE_MARKER)
+--   - Non-blocking Post-Recording Retake (STOP_REC_RETAKE with saved record start cursor)
 --   - Track Rename, OS-Independent Exact RGB Track Color Sync ("tc") & Bulletproof COLOR/RANDOM/DEFAULT
 --   - FX Chain List / Add / Bypass / Remove with Sanitized Installed Plugin Scanner (zero file paths)
 --   - Track Automation Modes (Trim/Read, Read, Touch, Write, Latch, Latch Preview) + Global Override
 --   - Track Recording Input Discovery & Assignment (Audio Mono, Audio Stereo, MIDI Device & Channel, None)
 --   - Live Project Tempo (BPM) & Time Signature Telemetry + Direct BPM Control
---   - Arrangement Timeline Data (Tracks, Media Item Clips, Loop Range) & Loop Control
+--   - Arrangement Timeline Data (Tracks, Media Item Clips, High-Res Waveforms, MIDI Notes, Loop Range) & Loop Control
 --   - Live FX Parameter Inspection, Real-Time Editing, Preset Navigation
---   - Calibrated ReaEQ v7 Engine (preserved intact):
---       * Canonical typeName derived from TrackFX_GetParamName + REAPER v7 BANDTYPE enum (8 = Band)
---       * Auto-scaled Gain (maxG / 4.0) & Bandwidth (4.0 / maxB) working identically for maxval = 1.0 or 4.0
---       * Native TrackFX_GetNamedConfigParm / SetNamedConfigParm("vst_chunk") Add & Delete Band
---   - Universal Third-Party Parametric EQ Engine (FabFilter Pro-Q 4/3, Kirchhoff-EQ, TDR Nova, Waves F6, etc.):
---       * Full parameter discovery across all parameters (350+ params supported)
---       * Glitch-free binary search via TrackFX_FormatParamValueNormalized (< 0.1% precision)
---       * Dynamic shape option discovery + native Add/Delete Band via Band N Used / Enable slots
---   - Explicit cmd_result JSON reporting (zero silent failures) & version telemetry ("v":"2.8")
+--   - Calibrated ReaEQ v7 Engine (preserved intact) + Universal Third-Party Parametric EQ Engine
+--   - Explicit cmd_result JSON reporting (zero silent failures) & version telemetry ("v":"2.10")
 --
 -- Installation / Upgrade:
 --   1. Save this file to your REAPER Scripts folder (replacing any older ReaMix_Bridge.lua).
 --   2. In REAPER, open Actions > Show action list... > New action... > Load ReaScript...
 --   3. Run "Script: ReaMix_Bridge.lua" (if updating, stop and restart the running instance).
 
-local BRIDGE_VERSION = "2.8"
+local BRIDGE_VERSION = "2.10"
 local SECTION = "ReaMix"
 local CMD_KEY = "cmd"
 local STATE_KEY = "state"
 local FX_LIST_KEY = "fx_list"
 local TIMELINE_KEY = "timeline_data"
+local TIMELINE_PEAKS_KEY = "timeline_peaks"
 local FX_INFO_KEY = "fx_info"
 local FX_PARAM_ACK_KEY = "fx_param_ack"
 local CMD_RESULT_KEY = "cmd_result"
 local INPUTS_KEY = "inputs_data"
 local INSTALLED_FX_KEY = "installed_fx"
+local RTA_KEY = "rta_data"
+local MARKERS_KEY = "markers_data"
 local INSTANCE_KEY = "instance_token"
 
 -- Single-instance guard: terminates any older defer loop cleanly (even across __startup.lua + SWS)
@@ -47,10 +49,41 @@ math.randomseed(math.floor(reaper.time_precise() * 1000000) % 2147483647)
 local INSTANCE_TOKEN = string.format("%.6f_%d", reaper.time_precise(), math.random(100000, 999999))
 reaper.SetExtState(SECTION, INSTANCE_KEY, INSTANCE_TOKEN, false)
 
+if reaper.gmem_attach then
+  pcall(reaper.gmem_attach, "ReaMixRTA")
+end
+
 local last_seq = ""
 local last_state_publish = 0.0
 local STATE_INTERVAL_SEC = 0.25
+local RTA_INTERVAL_SEC = 0.025
+local RTA_WATCHDOG_TIMEOUT_SEC = 4.0
 local MAX_TIMELINE_ITEMS = 250
+local MAX_TIMELINE_PEAKS_CACHE = 120
+
+-- Recording start cursor memory for seamless 1-tap Delete & Retake
+local was_recording = false
+local last_rec_start_pos = 0.0
+
+-- Temporary RTA audio tap lifecycle state (max 1 instance across entire project)
+local rta_state = {
+  active = false,
+  track_idx = nil,
+  track_guid = nil,
+  fx_guid = nil,
+  target_fx_guid = nil,
+  user_requested_fx_idx = nil,
+  position = "post",
+  last_ping = 0.0,
+  last_publish = 0.0,
+  last_gmem_hb = -1
+}
+
+-- Cached timeline clip MIDI notes & high-res bipolar waveform slices (LRU bounded)
+local timeline_media_cache = {}
+local timeline_media_cache_count = 0
+local timeline_peaks_cache = {}
+local timeline_peaks_lru = {}
 
 -- Lazily built in-memory installed plugin catalog (rebuilt only on first query or forceRefresh)
 local installed_fx_cache = nil
@@ -362,7 +395,7 @@ local function reaeq_read_bw_oct(track, fx_idx, bw_p)
   return bw_oct, bw_norm
 end
 
-local function publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq)
+local function publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq, reported_user_idx)
   local _, f_fmt = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, freq_p, "")
   local act_hz = parse_formatted_freq_hz(f_fmt) or 1000.0
   local act_db, act_linear_amp = reaeq_read_gain_db(track, fx_idx, gain_p)
@@ -373,7 +406,7 @@ local function publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p
     now_ms(),
     json_str(seq or ""),
     track_idx,
-    fx_idx,
+    reported_user_idx or fx_idx,
     band_idx,
     band_idx + 1,
     act_hz,
@@ -1180,7 +1213,7 @@ local function find_generic_slot(struct, slot_idx)
   return nil
 end
 
-local function publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq)
+local function publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq, reported_user_idx)
   local _, f_fmt = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, s.freqParam, "")
   local act_hz = parse_formatted_freq_hz(f_fmt) or 1000.0
 
@@ -1221,7 +1254,7 @@ local function publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, 
     now_ms(),
     json_str(seq or ""),
     track_idx,
-    fx_idx,
+    reported_user_idx or fx_idx,
     s.slot - 1,
     s.slot,
     act_hz,
@@ -1686,26 +1719,867 @@ local function publish_installed_fx(query, fmt_filter, page, page_size, force_re
 end
 
 -- ============================================================================
+-- Zero-Setup Universal RTA Audio Tap (ReaMix_RTA.jsfx + gmem) & Dynamics Engine
+-- ============================================================================
+
+local RTA_JSFX_VERSION_MARKER = "// ReaMix_RTA v2.10"
+local EMBEDDED_RTA_JSFX = [=[desc:ReaMix RTA (Zero-Latency Tap)
+// ReaMix_RTA v2.10 — Transparent pass-through 4096-pt complex FFT 64-band log RTA + envelope tap via gmem
+// Auto-deployed & auto-upgraded by ReaMix_Bridge.lua v2.10 into Effects/ReaMix/ReaMix_RTA.jsfx
+
+options:gmem=ReaMixRTA
+options:no_meter
+
+@init
+FFT_SIZE = 4096;
+HALF_FFT = 2048;
+FFT_MASK = 4095;
+BINS = 64;
+HOP = 1024;
+
+buf_ring   = 0;
+buf_win    = 4096;
+buf_fft    = 8192;
+buf_mag    = 16384;
+buf_smooth = 18432;
+buf_fc     = 18560;
+buf_flo    = 18624;
+buf_fhi    = 18688;
+
+rpos = 0;
+hop_cnt = 0;
+hb = 0;
+pk_lin = 0.0;
+rms_acc = 0.0;
+rms_cnt = 0;
+
+fft_scale = 1.0 / 1024.0;
+
+i = 0;
+loop(FFT_SIZE,
+  buf_ring[i] = 0.0;
+  buf_win[i] = 0.5 * (1.0 - cos(2.0 * $pi * i / (FFT_SIZE - 1)));
+  i += 1;
+);
+
+f_min = 20.0;
+f_max = 20000.0;
+f_ratio = f_max / f_min;
+
+b = 0;
+loop(BINS,
+  buf_fc[b]  = f_min * pow(f_ratio, b / 63.0);
+  buf_flo[b] = f_min * pow(f_ratio, max(0.0, (b - 0.5) / 63.0));
+  buf_fhi[b] = f_min * pow(f_ratio, min(1.0, (b + 0.5) / 63.0));
+  buf_smooth[b] = -96.0;
+  gmem[10 + b] = -96.0;
+  b += 1;
+);
+
+gmem[0] = 210;
+gmem[1] = -96.0;
+gmem[2] = -96.0;
+gmem[4] = max(srate, 8000);
+
+@sample
+mono = (spl0 + spl1) * 0.5;
+ap = max(abs(spl0), abs(spl1));
+ap > pk_lin ? pk_lin = ap;
+rms_acc += mono * mono;
+rms_cnt += 1;
+
+buf_ring[rpos] = mono;
+rpos = (rpos + 1) & FFT_MASK;
+hop_cnt += 1;
+
+hop_cnt >= HOP ? (
+  hop_cnt = 0;
+
+  idx = rpos;
+  i = 0;
+  loop(FFT_SIZE,
+    buf_fft[i + i] = buf_ring[idx] * buf_win[i];
+    buf_fft[i + i + 1] = 0.0;
+    idx = (idx + 1) & FFT_MASK;
+    i += 1;
+  );
+
+  fft(buf_fft, FFT_SIZE);
+  fft_permute(buf_fft, FFT_SIZE);
+
+  buf_mag[0] = 0.0;
+  k = 1;
+  loop(HALF_FFT - 1,
+    re = buf_fft[k + k];
+    im = buf_fft[k + k + 1];
+    buf_mag[k] = sqrt(re * re + im * im) * fft_scale;
+    k += 1;
+  );
+
+  sr_safe = max(srate, 8000);
+  hz_to_bin = FFT_SIZE / sr_safe;
+
+  b = 0;
+  loop(BINS,
+    k_lo_f = buf_flo[b] * hz_to_bin;
+    k_hi_f = buf_fhi[b] * hz_to_bin;
+    k_lo_i = max(1, floor(k_lo_f));
+    k_hi_i = min(HALF_FFT - 1, ceil(k_hi_f));
+
+    floor(k_hi_f) > ceil(k_lo_f) ? (
+      band_mag = 0.0;
+      k = k_lo_i;
+      loop(k_hi_i - k_lo_i + 1,
+        m = buf_mag[k];
+        m > band_mag ? band_mag = m;
+        k += 1;
+      );
+    ) : (
+      k_c_f = max(1.0, min(HALF_FFT - 1.0001, buf_fc[b] * hz_to_bin));
+      k0 = floor(k_c_f);
+      k1 = min(HALF_FFT - 1, k0 + 1);
+      frac = k_c_f - k0;
+      band_mag = buf_mag[k0] * (1.0 - frac) + buf_mag[k1] * frac;
+    );
+
+    db = band_mag > 0.00001 ? (20.0 * log10(band_mag)) : -100.0;
+    db = max(-96.0, min(6.0, db));
+
+    prev = buf_smooth[b];
+    db > prev ? (
+      prev = prev + (db - prev) * 0.75;
+    ) : (
+      prev = prev + (db - prev) * 0.18;
+    );
+    buf_smooth[b] = prev;
+    gmem[10 + b] = prev;
+    b += 1;
+  );
+
+  pk_db = pk_lin > 0.00001 ? (20.0 * log10(pk_lin)) : -100.0;
+  rms_lin = rms_cnt > 0 ? sqrt(rms_acc / rms_cnt) : 0.0;
+  rms_db = rms_lin > 0.00001 ? (20.0 * log10(rms_lin)) : -100.0;
+
+  gmem[0] = 210;
+  gmem[1] = max(-96.0, min(6.0, pk_db));
+  gmem[2] = max(-96.0, min(6.0, rms_db));
+  hb += 1;
+  gmem[3] = hb;
+  gmem[4] = sr_safe;
+
+  pk_lin *= 0.45;
+  rms_acc = 0.0;
+  rms_cnt = 0;
+);
+]=]
+
+local function is_rta_fx_name(fx_name)
+  if not fx_name or fx_name == "" then return false end
+  local low = tostring(fx_name):lower()
+  return low:find("reamix_rta", 1, true) ~= nil or low:find("reamix rta", 1, true) ~= nil
+end
+
+local function ensure_rta_jsfx_installed()
+  local res_path = reaper.GetResourcePath() or ""
+  if res_path == "" then return false, "REAPER resource path unavailable", false end
+  local sep = package.config:sub(1, 1)
+  local dir_path = res_path .. sep .. "Effects" .. sep .. "ReaMix"
+  local file_path = dir_path .. sep .. "ReaMix_RTA.jsfx"
+
+  local rf = io.open(file_path, "r")
+  if rf then
+    local existing = rf:read("*a") or ""
+    rf:close()
+    if existing:find(RTA_JSFX_VERSION_MARKER, 1, true) then
+      return true, file_path, false
+    end
+  end
+
+  if reaper.RecursiveCreateDirectory then
+    reaper.RecursiveCreateDirectory(dir_path, 0)
+  end
+  local wf, err = io.open(file_path, "w")
+  if not wf then
+    return false, "Failed to write ReaMix_RTA.jsfx: " .. tostring(err), false
+  end
+  wf:write(EMBEDDED_RTA_JSFX)
+  wf:close()
+  return true, file_path, true
+end
+
+local function find_track_by_guid(target_guid)
+  if not target_guid or target_guid == "" then return nil, nil end
+  local master = reaper.GetMasterTrack(0)
+  if master and reaper.GetTrackGUID and reaper.GetTrackGUID(master) == target_guid then
+    return master, 0
+  end
+  local count = reaper.CountTracks(0) or 0
+  for i = 0, count - 1 do
+    local tr = reaper.GetTrack(0, i)
+    if tr and reaper.GetTrackGUID and reaper.GetTrackGUID(tr) == target_guid then
+      return tr, i + 1
+    end
+  end
+  return nil, nil
+end
+
+local function find_fx_index_by_guid(track, fx_guid)
+  if not track or not fx_guid or fx_guid == "" or not reaper.TrackFX_GetFXGUID then return nil end
+  local count = reaper.TrackFX_GetCount(track) or 0
+  for i = 0, count - 1 do
+    if reaper.TrackFX_GetFXGUID(track, i) == fx_guid then
+      return i
+    end
+  end
+  return nil
+end
+
+local function is_rta_fx(track, phys_idx)
+  if not track or phys_idx == nil or phys_idx < 0 then return false end
+  local count = reaper.TrackFX_GetCount(track) or 0
+  if phys_idx >= count then return false end
+  if rta_state.fx_guid and rta_state.fx_guid ~= "" and reaper.TrackFX_GetFXGUID then
+    if reaper.TrackFX_GetFXGUID(track, phys_idx) == rta_state.fx_guid then
+      return true
+    end
+  end
+  local _, fx_name = reaper.TrackFX_GetFXName(track, phys_idx, "")
+  return is_rta_fx_name(fx_name)
+end
+
+local function find_rta_fx_index(track)
+  if not track then return nil end
+  if rta_state.fx_guid then
+    local by_guid = find_fx_index_by_guid(track, rta_state.fx_guid)
+    if by_guid ~= nil then return by_guid end
+  end
+  local count = reaper.TrackFX_GetCount(track) or 0
+  for i = 0, count - 1 do
+    if is_rta_fx(track, i) then
+      return i
+    end
+  end
+  return nil
+end
+
+local function get_user_fx_index_for_physical(track, phys_idx)
+  if not track or phys_idx == nil or phys_idx < 0 then return nil end
+  local count = reaper.TrackFX_GetCount(track) or 0
+  if phys_idx >= count then return nil end
+  local visible = 0
+  for i = 0, count - 1 do
+    if not is_rta_fx(track, i) then
+      if i == phys_idx then
+        return visible
+      end
+      visible = visible + 1
+    end
+  end
+  return nil
+end
+
+local function resolve_physical_fx_index(track, user_fx_idx, optional_guid)
+  if not track then return nil end
+  local count = reaper.TrackFX_GetCount(track) or 0
+  if count <= 0 then return nil end
+
+  if optional_guid and optional_guid ~= "" and optional_guid ~= "-" and reaper.TrackFX_GetFXGUID then
+    for i = 0, count - 1 do
+      if reaper.TrackFX_GetFXGUID(track, i) == optional_guid then
+        if not is_rta_fx(track, i) then
+          return i
+        end
+        return nil
+      end
+    end
+  end
+
+  if user_fx_idx == nil or user_fx_idx < 0 then return nil end
+  local visible = 0
+  for i = 0, count - 1 do
+    if not is_rta_fx(track, i) then
+      if visible == user_fx_idx then
+        return i
+      end
+      visible = visible + 1
+    end
+  end
+  return nil
+end
+
+local function detach_rta()
+  reaper.PreventUIRefresh(1)
+  local removed = false
+  if rta_state.track_guid then
+    local tr = find_track_by_guid(rta_state.track_guid)
+    if tr then
+      local idx = find_rta_fx_index(tr)
+      while idx ~= nil do
+        reaper.TrackFX_Delete(tr, idx)
+        removed = true
+        idx = find_rta_fx_index(tr)
+      end
+    end
+  end
+  if not removed then
+    -- Defensive sweep across master + project tracks for any stray ReaMix_RTA instance
+    local master = reaper.GetMasterTrack(0)
+    if master then
+      local idx = find_rta_fx_index(master)
+      while idx ~= nil do
+        reaper.TrackFX_Delete(master, idx)
+        idx = find_rta_fx_index(master)
+      end
+    end
+    local count = reaper.CountTracks(0) or 0
+    for t = 0, count - 1 do
+      local tr = reaper.GetTrack(0, t)
+      if tr then
+        local idx = find_rta_fx_index(tr)
+        while idx ~= nil do
+          reaper.TrackFX_Delete(tr, idx)
+          idx = find_rta_fx_index(tr)
+        end
+      end
+    end
+  end
+  reaper.PreventUIRefresh(-1)
+
+  rta_state.active = false
+  rta_state.track_idx = nil
+  rta_state.track_guid = nil
+  rta_state.fx_guid = nil
+  rta_state.target_fx_guid = nil
+  rta_state.user_requested_fx_idx = nil
+  rta_state.last_gmem_hb = -1
+end
+
+local function attach_rta(track_idx, target_user_fx_idx, position, optional_target_guid)
+  local track = get_track(track_idx)
+  if not track then return false, "Track not found" end
+
+  local pos = (tostring(position or "post"):lower() == "pre") and "pre" or "post"
+
+  -- Resolve target user plugin physical index & GUID BEFORE inserting or moving ReaMix_RTA.jsfx
+  local live_target = resolve_physical_fx_index(track, target_user_fx_idx, optional_target_guid)
+  if live_target == nil then
+    local count = reaper.TrackFX_GetCount(track) or 0
+    for i = count - 1, 0, -1 do
+      if not is_rta_fx(track, i) then
+        live_target = i
+        break
+      end
+    end
+  end
+
+  local track_guid = reaper.GetTrackGUID and reaper.GetTrackGUID(track) or tostring(track_idx)
+  local target_guid = (live_target ~= nil and reaper.TrackFX_GetFXGUID)
+    and reaper.TrackFX_GetFXGUID(track, live_target)
+    or optional_target_guid
+
+  local ok_js, js_err, js_upgraded = ensure_rta_jsfx_installed()
+  if not ok_js then return false, js_err end
+
+  -- Fast path: already attached at exact same track/target/position and JSFX is up-to-date
+  if not js_upgraded and rta_state.active and rta_state.track_guid == track_guid
+    and rta_state.target_fx_guid == target_guid and rta_state.position == pos
+  then
+    local existing_rta = find_rta_fx_index(track)
+    if existing_rta ~= nil then
+      reaper.TrackFX_SetEnabled(track, existing_rta, true)
+      rta_state.last_ping = reaper.time_precise()
+      rta_state.user_requested_fx_idx = target_user_fx_idx
+      return true, ""
+    end
+  end
+
+  detach_rta()
+
+  -- Re-resolve target index by GUID after detaching any prior RTA on this track
+  if target_guid and target_guid ~= "" then
+    local resolved_after = find_fx_index_by_guid(track, target_guid)
+    if resolved_after ~= nil and not is_rta_fx(track, resolved_after) then
+      live_target = resolved_after
+    end
+  end
+  if live_target == nil then
+    live_target = math.max(0, (reaper.TrackFX_GetCount(track) or 1) - 1)
+  end
+
+  reaper.PreventUIRefresh(1)
+  local added_idx = reaper.TrackFX_AddByName(track, "ReaMix/ReaMix_RTA.jsfx", false, -1)
+  if added_idx == nil or added_idx < 0 then
+    added_idx = reaper.TrackFX_AddByName(track, "JS:ReaMix/ReaMix_RTA.jsfx", false, -1)
+  end
+  if added_idx == nil or added_idx < 0 then
+    added_idx = reaper.TrackFX_AddByName(track, "ReaMix RTA", false, -1)
+  end
+
+  if added_idx == nil or added_idx < 0 then
+    reaper.PreventUIRefresh(-1)
+    return false, "Could not insert ReaMix_RTA.jsfx (check REAPER Effects/ReaMix folder)"
+  end
+
+  local new_count = reaper.TrackFX_GetCount(track) or 1
+  local dest_idx
+  if pos == "pre" then
+    dest_idx = math.max(0, math.min(new_count - 1, live_target))
+  else
+    dest_idx = math.max(0, math.min(new_count - 1, live_target + 1))
+  end
+
+  if added_idx ~= dest_idx and reaper.TrackFX_CopyToTrack then
+    reaper.TrackFX_CopyToTrack(track, added_idx, track, dest_idx, true)
+    added_idx = dest_idx
+  end
+  reaper.TrackFX_SetEnabled(track, added_idx, true)
+  local rta_fx_guid = reaper.TrackFX_GetFXGUID and reaper.TrackFX_GetFXGUID(track, added_idx) or nil
+  reaper.PreventUIRefresh(-1)
+
+  if reaper.gmem_attach then
+    pcall(reaper.gmem_attach, "ReaMixRTA")
+  end
+
+  rta_state.active = true
+  rta_state.track_idx = track_idx
+  rta_state.track_guid = track_guid
+  rta_state.fx_guid = rta_fx_guid
+  rta_state.target_fx_guid = target_guid
+  rta_state.user_requested_fx_idx = target_user_fx_idx
+  rta_state.position = pos
+  rta_state.last_ping = reaper.time_precise()
+  rta_state.last_publish = 0.0
+  rta_state.last_gmem_hb = -1
+
+  return true, ""
+end
+
+local function read_fx_gain_reduction_db(track, fx_idx)
+  if not track or fx_idx == nil or fx_idx < 0 then return nil end
+  local ok, raw = reaper.TrackFX_GetNamedConfigParm(track, fx_idx, "GainReduction_dB")
+  if ok and raw and raw ~= "" then
+    local val = tonumber(raw)
+    if val ~= nil then
+      if val > 0.0 then val = -val end
+      return math.max(-60.0, math.min(0.0, val))
+    end
+  end
+  return nil
+end
+
+local function publish_rta_data()
+  if not rta_state.active then return end
+  local track, live_track_idx = find_track_by_guid(rta_state.track_guid)
+  if not track then
+    detach_rta()
+    return
+  end
+
+  -- Always query GainReduction_dB by dynamically re-resolving target_fx_guid
+  local gr_db = 0.0
+  if rta_state.target_fx_guid and rta_state.target_fx_guid ~= "" then
+    local target_idx = find_fx_index_by_guid(track, rta_state.target_fx_guid)
+    if target_idx ~= nil and not is_rta_fx(track, target_idx) then
+      local gr_val = read_fx_gain_reduction_db(track, target_idx)
+      if gr_val ~= nil then gr_db = gr_val end
+    end
+  end
+
+  local bins = {}
+  local pk_db = -96.0
+  local rms_db = -96.0
+  local gmem_hb = 0
+  local sample_rate = 48000
+
+  if reaper.gmem_read then
+    gmem_hb = math.floor(reaper.gmem_read(3) or 0)
+    pk_db = tonumber(reaper.gmem_read(1)) or -96.0
+    rms_db = tonumber(reaper.gmem_read(2)) or -96.0
+    local sr_raw = tonumber(reaper.gmem_read(4)) or 48000
+    if sr_raw >= 8000 and sr_raw <= 384000 then
+      sample_rate = math.floor(sr_raw + 0.5)
+    end
+    for i = 0, 63 do
+      local v = tonumber(reaper.gmem_read(10 + i)) or -96.0
+      if v < -96.0 then v = -96.0 end
+      if v > 6.0 then v = 6.0 end
+      bins[i + 1] = string.format("%.1f", v)
+    end
+  else
+    for i = 1, 64 do bins[i] = "-96.0" end
+  end
+
+  -- Fallback envelope from Track_GetPeakInfo if gmem heartbeat hasn't advanced (stopped/idle)
+  if gmem_hb == rta_state.last_gmem_hb and reaper.Track_GetPeakInfo then
+    local p0 = reaper.Track_GetPeakInfo(track, 0) or 0.0
+    local p1 = reaper.Track_GetPeakInfo(track, 1) or 0.0
+    local lin = math.max(p0, p1)
+    pk_db = (lin > 0.00001) and math.max(-96.0, math.min(6.0, 20.0 * math.log(lin, 10))) or -96.0
+    rms_db = math.max(-96.0, pk_db - 4.0)
+  else
+    rta_state.last_gmem_hb = gmem_hb
+  end
+
+  local payload = string.format(
+    "{\"ts\":%d,\"t\":%d,\"pos\":%s,\"fMin\":20,\"fMax\":20000,\"sr\":%d,\"bins\":[%s],\"pk\":%.2f,\"rms\":%.2f,\"gr\":%.2f,\"hb\":%d}",
+    now_ms(),
+    live_track_idx or rta_state.track_idx or 0,
+    json_str(rta_state.position),
+    sample_rate,
+    table.concat(bins, ","),
+    pk_db,
+    rms_db,
+    gr_db,
+    gmem_hb
+  )
+  reaper.SetExtState(SECTION, RTA_KEY, payload, false)
+end
+
+-- ============================================================================
+-- Core Dynamics Plugin Detection & Calibrated Parameter Mapping
+-- ============================================================================
+
+local function parse_dynamics_unit_value(fmt, unit_kind)
+  if not fmt or fmt == "" then return nil end
+  local low = tostring(fmt):lower()
+  if unit_kind == "db" then
+    return parse_formatted_gain_db(fmt)
+  elseif unit_kind == "hz" then
+    return parse_formatted_freq_hz(fmt)
+  elseif unit_kind == "ms" then
+    local num = parse_formatted_number(fmt)
+    if num == nil then return nil end
+    if low:find("ms", 1, true) then
+      return num
+    elseif low:match("%d%s*s%s*$") or low:find("sec", 1, true) then
+      return num * 1000.0
+    end
+    return num
+  elseif unit_kind == "ratio" then
+    if low:find("inf", 1, true) or low:find("∞", 1, true) then
+      return 20.0
+    end
+    local left, right = low:match("([%d%.]+)%s*:%s*([%d%.]+)")
+    if left and right then
+      local l = tonumber(left)
+      local r = tonumber(right)
+      if l and r and r > 0 then return l / r end
+    end
+    return parse_formatted_number(fmt)
+  elseif unit_kind == "pct" then
+    return parse_formatted_number(fmt)
+  end
+  return parse_formatted_number(fmt)
+end
+
+local function probe_dynamics_range(track, fx_idx, param_idx, unit_kind, default_min, default_max)
+  local f0 = format_param_normalized_safe(track, fx_idx, param_idx, 0.0)
+  local f1 = format_param_normalized_safe(track, fx_idx, param_idx, 1.0)
+  local v0 = parse_dynamics_unit_value(f0, unit_kind)
+  local v1 = parse_dynamics_unit_value(f1, unit_kind)
+  if v0 and v1 and math.abs(v1 - v0) > 1e-4 then
+    local lo = math.min(v0, v1)
+    local hi = math.max(v0, v1)
+    if unit_kind == "db" and lo < -60.0 then lo = -60.0 end
+    if unit_kind == "ratio" and hi > 40.0 then hi = 40.0 end
+    return lo, hi
+  end
+  return default_min, default_max
+end
+
+local function find_norm_for_dynamics_value(track, fx_idx, param_idx, target_num, unit_kind, fallback_min, fallback_max)
+  if unit_kind == "norm" then
+    return math.max(0.0, math.min(1.0, target_num))
+  end
+  local f0 = format_param_normalized_safe(track, fx_idx, param_idx, 0.0)
+  local f1 = format_param_normalized_safe(track, fx_idx, param_idx, 1.0)
+  local v0 = parse_dynamics_unit_value(f0, unit_kind)
+  local v1 = parse_dynamics_unit_value(f1, unit_kind)
+
+  if v0 ~= nil and v1 ~= nil and math.abs(v1 - v0) > 1e-6 then
+    local ascending = (v1 > v0)
+    if ascending then
+      if target_num <= v0 then return 0.0 end
+      if target_num >= v1 then return 1.0 end
+    else
+      if target_num >= v0 then return 0.0 end
+      if target_num <= v1 then return 1.0 end
+    end
+
+    local lo = 0.0
+    local hi = 1.0
+    local best_n = 0.5
+    local best_err = math.huge
+    for _ = 1, 14 do
+      local mid = 0.5 * (lo + hi)
+      local fm = format_param_normalized_safe(track, fx_idx, param_idx, mid)
+      local vm = parse_dynamics_unit_value(fm, unit_kind)
+      if vm == nil then break end
+      local err = math.abs(vm - target_num)
+      if err < best_err then
+        best_err = err
+        best_n = mid
+      end
+      if err <= 1e-4 then return mid end
+      if ascending then
+        if vm < target_num then lo = mid else hi = mid end
+      else
+        if vm > target_num then lo = mid else hi = mid end
+      end
+    end
+    return best_n
+  end
+
+  local span = fallback_max - fallback_min
+  if math.abs(span) < 1e-6 then return 0.5 end
+  return math.max(0.0, math.min(1.0, (target_num - fallback_min) / span))
+end
+
+local function inspect_dynamics_plugin(track, fx_idx, fx_name)
+  local num_params = reaper.TrackFX_GetNumParams(track, fx_idx) or 0
+  if num_params <= 0 then return nil end
+
+  local nl = tostring(fx_name or ""):lower()
+  local is_limiter_name = (
+    nl:find("realimit", 1, true) ~= nil
+    or nl:find("pro-l", 1, true) ~= nil
+    or nl:find("pro l", 1, true) ~= nil
+    or nl:find("limiter", 1, true) ~= nil
+    or nl:find("maximizer", 1, true) ~= nil
+    or nl:find("l1 ", 1, true) ~= nil
+    or nl:find("l2 ", 1, true) ~= nil
+    or nl:find("l3 ", 1, true) ~= nil
+    or nl:match("%bl[123]%b") ~= nil
+  )
+  local is_gate_name = (
+    nl:find("reagate", 1, true) ~= nil
+    or nl:find("pro-g", 1, true) ~= nil
+    or nl:find("pro g", 1, true) ~= nil
+    or nl:find("noisegate", 1, true) ~= nil
+    or nl:find("noise gate", 1, true) ~= nil
+    or nl:find("expander", 1, true) ~= nil
+    or nl:match("%bgate%b") ~= nil
+    or nl:find("gate", 1, true) ~= nil
+  )
+  local is_comp_name = (
+    nl:find("reacomp", 1, true) ~= nil
+    or nl:find("pro-c", 1, true) ~= nil
+    or nl:find("pro c", 1, true) ~= nil
+    or nl:find("kotelnikov", 1, true) ~= nil
+    or nl:find("cla-2a", 1, true) ~= nil
+    or nl:find("cla2a", 1, true) ~= nil
+    or nl:find("cla-76", 1, true) ~= nil
+    or nl:find("cla76", 1, true) ~= nil
+    or nl:find("ssl", 1, true) ~= nil and nl:find("comp", 1, true) ~= nil
+    or nl:find("rcomp", 1, true) ~= nil
+    or nl:find("c1 comp", 1, true) ~= nil
+    or nl:find("api-2500", 1, true) ~= nil
+    or nl:find("api 2500", 1, true) ~= nil
+    or nl:find("1176", 1, true) ~= nil
+    or nl:find("la-2a", 1, true) ~= nil
+    or nl:find("la2a", 1, true) ~= nil
+    or nl:find("glue", 1, true) ~= nil
+    or nl:find("compressor", 1, true) ~= nil
+    or nl:find("comp", 1, true) ~= nil
+  )
+
+  local slots = {}
+  local function set_slot(key, p_idx, p_name, unit_kind, def_min, def_max)
+    if slots[key] ~= nil then return end
+    local norm = reaper.TrackFX_GetParamNormalized(track, fx_idx, p_idx) or 0.0
+    local _, fmt = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, p_idx, "")
+    local val = parse_dynamics_unit_value(fmt, unit_kind)
+    local pmin, pmax = probe_dynamics_range(track, fx_idx, p_idx, unit_kind, def_min, def_max)
+    if val == nil then
+      val = pmin + norm * (pmax - pmin)
+    end
+    slots[key] = {
+      i = p_idx,
+      n = p_name,
+      v = norm,
+      f = fmt or "",
+      val = val,
+      min = pmin,
+      max = pmax,
+      u = unit_kind
+    }
+  end
+
+  local scan_limit = math.min(num_params - 1, 256)
+  for p = 0, scan_limit do
+    local _, raw_pn = reaper.TrackFX_GetParamName(track, fx_idx, p, "")
+    local pn = tostring(raw_pn or "")
+    local pl = pn:lower():gsub("^%s+", ""):gsub("%s+$", "")
+
+    if pl ~= "" and not pl:find("sidechain", 1, true) and not pl:find("midi", 1, true) and not pl:find("bypass", 1, true) then
+      if pl == "thresh" or pl == "threshold" or pl:find("thresh", 1, true) then
+        set_slot("threshold", p, pn, "db", -60.0, 0.0)
+      elseif pl:find("peak reduction", 1, true) or pl == "peak red" then
+        set_slot("peakReduction", p, pn, "pct", 0.0, 100.0)
+      elseif pl == "ceiling" or pl == "brickwall ceiling" or pl == "out ceiling" or pl:find("ceiling", 1, true) then
+        set_slot("ceiling", p, pn, "db", -24.0, 0.0)
+      elseif pl == "ratio" or pl:find("ratio", 1, true) then
+        set_slot("ratio", p, pn, "ratio", 1.0, 20.0)
+      elseif pl == "attack" or pl == "att" or (pl:find("attack", 1, true) and not pl:find("pre", 1, true)) then
+        set_slot("attack", p, pn, "ms", 0.0, 500.0)
+      elseif pl == "release" or pl == "rel" or (pl:find("release", 1, true) and not pl:find("auto", 1, true)) then
+        set_slot("release", p, pn, "ms", 1.0, 2500.0)
+      elseif pl == "knee" or pl:find("knee", 1, true) then
+        set_slot("knee", p, pn, "db", 0.0, 24.0)
+      elseif pl == "hysteresis" or pl:find("hyst", 1, true) then
+        set_slot("hysteresis", p, pn, "db", -24.0, 0.0)
+      elseif pl == "hold" or pl:find("hold", 1, true) then
+        set_slot("hold", p, pn, "ms", 0.0, 1000.0)
+      elseif pl:find("lookahead", 1, true) or pl:find("pre-comp", 1, true) then
+        set_slot("lookahead", p, pn, "ms", 0.0, 20.0)
+      elseif pl == "rms size" or pl == "rms" or pl:find("rms size", 1, true) then
+        set_slot("rms", p, pn, "ms", 0.0, 500.0)
+      elseif pl == "highpass" or pl == "high pass" or pl == "hp" or pl:find("highpass", 1, true) or pl:find("low cut", 1, true) then
+        set_slot("highPass", p, pn, "hz", 20.0, 20000.0)
+      elseif pl == "lowpass" or pl == "low pass" or pl == "lp" or pl:find("lowpass", 1, true) or pl:find("high cut", 1, true) then
+        set_slot("lowPass", p, pn, "hz", 20.0, 20000.0)
+      elseif pl:find("auto make", 1, true) or pl:find("auto-make", 1, true) or pl == "automakeup" then
+        set_slot("autoMakeup", p, pn, "norm", 0.0, 1.0)
+      elseif pl:find("limit output", 1, true) then
+        set_slot("limitOutput", p, pn, "norm", 0.0, 1.0)
+      elseif pl == "makeup" or pl == "make-up" or pl == "make up" or pl == "output gain" or pl == "output" or pl == "gain" or pl == "wet" or pl:find("makeup", 1, true) then
+        if pl == "wet" then
+          set_slot("wet", p, pn, "db", -60.0, 12.0)
+        else
+          set_slot("makeup", p, pn, "db", -12.0, 24.0)
+        end
+      end
+    end
+  end
+
+  local kind = nil
+  if is_limiter_name or (slots.ceiling ~= nil and slots.threshold ~= nil and slots.ratio == nil) then
+    kind = "limiter"
+  elseif is_gate_name or (slots.threshold ~= nil and (slots.hysteresis ~= nil or slots.hold ~= nil) and slots.ratio == nil) then
+    kind = "gate"
+  elseif is_comp_name or (slots.threshold ~= nil and (slots.ratio ~= nil or (slots.attack ~= nil and slots.release ~= nil))) or slots.peakReduction ~= nil then
+    kind = "compressor"
+  end
+
+  if not kind then return nil end
+
+  -- Need at least 2 meaningful dynamics controls to show graphical UI
+  local slot_count = 0
+  for _ in pairs(slots) do slot_count = slot_count + 1 end
+  if slot_count < 2 then return nil end
+
+  local native_gr = read_fx_gain_reduction_db(track, fx_idx)
+  return {
+    kind = kind,
+    hasNativeGr = (native_gr ~= nil),
+    grDb = native_gr or 0.0,
+    params = slots
+  }
+end
+
+local function serialize_dynamics_json(dyn)
+  if not dyn then return "null" end
+  local order = {
+    "threshold", "ratio", "attack", "release", "knee", "makeup", "wet",
+    "rms", "peakReduction", "autoMakeup", "limitOutput",
+    "hysteresis", "hold", "highPass", "lowPass",
+    "ceiling", "lookahead"
+  }
+  local entries = {}
+  for _, k in ipairs(order) do
+    local p = dyn.params[k]
+    if p then
+      entries[#entries + 1] = string.format(
+        "%s:{\"i\":%d,\"n\":%s,\"v\":%.6f,\"f\":%s,\"val\":%.3f,\"min\":%.3f,\"max\":%.3f,\"u\":%s}",
+        json_str(k),
+        p.i,
+        json_str(p.n),
+        p.v,
+        json_str(p.f),
+        p.val,
+        p.min,
+        p.max,
+        json_str(p.u)
+      )
+    end
+  end
+  return string.format(
+    "{\"kind\":%s,\"hasNativeGr\":%s,\"grDb\":%.2f,\"params\":{%s}}",
+    json_str(dyn.kind),
+    dyn.hasNativeGr and "true" or "false",
+    dyn.grDb or 0.0,
+    table.concat(entries, ",")
+  )
+end
+
+-- ============================================================================
 -- Standard Bridge Telemetry Publishers
 -- ============================================================================
 
 local function publish_fx_list(track_idx)
   local track = get_track(track_idx)
   if not track then
-    reaper.SetExtState(SECTION, FX_LIST_KEY, tostring(track_idx or -1) .. "|0|", false)
+    reaper.SetExtState(SECTION, FX_LIST_KEY, string.format("{\"t\":%d,\"count\":0,\"items\":[]}", track_idx or -1), false)
     return
   end
 
-  local count = reaper.TrackFX_GetCount(track)
+  local count = reaper.TrackFX_GetCount(track) or 0
   local items = {}
+  local visible_idx = 0
   for i = 0, count - 1 do
-    local _, fx_name = reaper.TrackFX_GetFXName(track, i, "")
-    local enabled = reaper.TrackFX_GetEnabled(track, i) and "1" or "0"
-    items[#items + 1] = tostring(i) .. "~" .. enabled .. "~" .. sanitize_legacy_field(fx_name)
+    if not is_rta_fx(track, i) then
+      local _, fx_name = reaper.TrackFX_GetFXName(track, i, "")
+      local enabled = reaper.TrackFX_GetEnabled(track, i) and "true" or "false"
+      local fx_guid = (reaper.TrackFX_GetFXGUID and reaper.TrackFX_GetFXGUID(track, i)) or ""
+      items[#items + 1] = string.format(
+        "{\"i\":%d,\"en\":%s,\"n\":%s,\"guid\":%s}",
+        visible_idx,
+        enabled,
+        json_str(fx_name or ("FX #" .. tostring(visible_idx + 1))),
+        json_str(fx_guid)
+      )
+      visible_idx = visible_idx + 1
+    end
   end
 
-  local payload = tostring(track_idx) .. "|" .. tostring(count) .. "|" .. table.concat(items, ";")
+  local payload = string.format(
+    "{\"t\":%d,\"count\":%d,\"items\":[%s]}",
+    track_idx,
+    visible_idx,
+    table.concat(items, ",")
+  )
   reaper.SetExtState(SECTION, FX_LIST_KEY, payload, false)
+end
+
+local function publish_markers(seq_tag)
+  local items = {}
+  if reaper.EnumProjectMarkers3 then
+    local i = 0
+    while true do
+      local rv, isrgn, pos, rgnend, name, markrgnindexnumber, color = reaper.EnumProjectMarkers3(0, i)
+      if rv == 0 then break end
+      local hex_col = (color and color ~= 0) and native_color_to_hex(math.floor(color)) or ""
+      items[#items + 1] = string.format(
+        "{\"ei\":%d,\"id\":%d,\"r\":%s,\"s\":%.4f,\"e\":%.4f,\"n\":%s,\"c\":%s}",
+        i,
+        markrgnindexnumber or 0,
+        isrgn and "true" or "false",
+        pos or 0.0,
+        rgnend or pos or 0.0,
+        json_str(name or ""),
+        json_str(hex_col)
+      )
+      i = i + 1
+    end
+  end
+
+  local payload = string.format(
+    "{\"ts\":%d,\"seq\":%s,\"items\":[%s]}",
+    now_ms(),
+    json_str(seq_tag or ""),
+    table.concat(items, ",")
+  )
+  reaper.SetExtState(SECTION, MARKERS_KEY, payload, false)
 end
 
 local function publish_state()
@@ -1785,7 +2659,356 @@ local function publish_inputs(seq_tag)
   reaper.SetExtState(SECTION, INPUTS_KEY, payload, false)
 end
 
-local function publish_timeline()
+local B64_WAVE_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+local function quantize_bipolar_char(v)
+  if v == nil or v ~= v then v = 0.0 end
+  if v < -1.0 then v = -1.0 elseif v > 1.0 then v = 1.0 end
+  local q = math.floor((v + 1.0) * 31.5 + 0.5)
+  if q < 0 then q = 0 elseif q > 63 then q = 63 end
+  return B64_WAVE_CHARS:sub(q + 1, q + 1)
+end
+
+local function get_item_stable_id(item, track_idx, item_idx)
+  if item and reaper.GetSetMediaItemInfo_String then
+    local ok, guid = reaper.GetSetMediaItemInfo_String(item, "GUID", "", false)
+    if ok and guid and guid ~= "" then return guid end
+  end
+  if item and reaper.BR_GetMediaItemGUID then
+    local guid = reaper.BR_GetMediaItemGUID(item)
+    if guid and guid ~= "" then return guid end
+  end
+  return tostring(track_idx) .. "_" .. tostring(item_idx)
+end
+
+local function get_take_stable_id(take)
+  if take and reaper.GetSetMediaItemTakeInfo_String then
+    local ok, guid = reaper.GetSetMediaItemTakeInfo_String(take, "GUID", "", false)
+    if ok and guid and guid ~= "" then return guid end
+  end
+  if take and reaper.BR_GetMediaItemTakeGUID then
+    local guid = reaper.BR_GetMediaItemTakeGUID(take)
+    if guid and guid ~= "" then return guid end
+  end
+  return tostring(take)
+end
+
+local function lru_peaks_get(key)
+  local val = timeline_peaks_cache[key]
+  if val ~= nil then
+    for i = #timeline_peaks_lru, 1, -1 do
+      if timeline_peaks_lru[i] == key then
+        table.remove(timeline_peaks_lru, i)
+        break
+      end
+    end
+    timeline_peaks_lru[#timeline_peaks_lru + 1] = key
+  end
+  return val
+end
+
+local function lru_peaks_put(key, val)
+  if timeline_peaks_cache[key] == nil then
+    if #timeline_peaks_lru >= MAX_TIMELINE_PEAKS_CACHE then
+      local oldest = table.remove(timeline_peaks_lru, 1)
+      if oldest ~= nil then
+        timeline_peaks_cache[oldest] = nil
+      end
+    end
+    timeline_peaks_lru[#timeline_peaks_lru + 1] = key
+  end
+  timeline_peaks_cache[key] = val
+end
+
+local function extract_bipolar_waveform_slice(item, take, item_pos, item_len, vis_start, vis_end, clip_cols, item_id)
+  if not item or not take or not item_len or item_len <= 0.001 then return nil end
+  local slice_start = math.max(item_pos, vis_start or item_pos)
+  local slice_end = math.min(item_pos + item_len, vis_end or (item_pos + item_len))
+  if slice_end <= slice_start + 0.0005 then return nil end
+
+  clip_cols = math.max(16, math.min(480, math.floor(clip_cols or 96)))
+  local src = reaper.GetMediaItemTake_Source(take)
+  if not src then return nil end
+
+  local item_vol = reaper.GetMediaItemInfo_Value(item, "D_VOL") or 1.0
+  local take_vol = reaper.GetMediaItemTakeInfo_Value(take, "D_VOL") or 1.0
+  local combined_gain = math.abs(item_vol * take_vol)
+  local gain_db = (combined_gain > 1e-6) and (20.0 * math.log(combined_gain, 10)) or -90.0
+
+  local src_ch = (reaper.GetMediaSourceNumChannels and reaper.GetMediaSourceNumChannels(src)) or 1
+  if src_ch < 1 then src_ch = 1 end
+  local chan_mode = math.floor(reaper.GetMediaItemTakeInfo_Value(take, "I_CHANMODE") or 0)
+  -- I_CHANMODE: 0=Normal, 1=Reverse Stereo, 2=Mono Downmix, 3=Mono Left, 4=Mono Right
+  local out_ch = (chan_mode == 2 or chan_mode == 3 or chan_mode == 4 or src_ch < 2) and 1 or 2
+  local req_ch = (src_ch >= 2 and (out_ch == 2 or chan_mode == 3 or chan_mode == 4)) and 2 or 1
+
+  local start_offs = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") or 0.0
+  local playrate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE") or 1.0
+  if playrate <= 0.001 then playrate = 1.0 end
+
+  local take_id = get_take_stable_id(take)
+  local cache_key = string.format(
+    "%s|%s|%.2f|%.2f|%d|%.3f|%d|%.3f|%.3f",
+    tostring(item_id or item),
+    tostring(take_id),
+    slice_start,
+    slice_end,
+    clip_cols,
+    combined_gain,
+    chan_mode,
+    start_offs,
+    playrate
+  )
+  local cached = lru_peaks_get(cache_key)
+  if cached ~= nil then
+    return cached
+  end
+
+  local src_start = start_offs + (slice_start - item_pos) * playrate
+  local src_dur = (slice_end - slice_start) * playrate
+  if src_dur <= 0.0005 then return nil end
+
+  local chars_l = {}
+  local chars_r = (out_ch == 2) and {} or nil
+  local got_peaks = false
+
+  if reaper.PCM_Source_GetPeaks and reaper.new_array then
+    local peak_rate = clip_cols / math.max(src_dur, 0.001)
+    local buf = reaper.new_array(clip_cols * req_ch * 2)
+    local rv = reaper.PCM_Source_GetPeaks(src, peak_rate, src_start, req_ch, clip_cols, 0, buf)
+    local sample_cnt = (rv and rv > 0) and (rv & 0xFFFFF) or 0
+    if sample_cnt > 0 then
+      local min_base = clip_cols * req_ch
+      for c = 0, clip_cols - 1 do
+        local col_idx = c
+        if col_idx >= sample_cnt then col_idx = sample_cnt - 1 end
+        local base = col_idx * req_ch
+        if out_ch == 2 then
+          local ch_l = (chan_mode == 1) and 1 or 0
+          local ch_r = (chan_mode == 1) and 0 or 1
+          local max_l = (buf[base + ch_l + 1] or 0.0) * combined_gain
+          local min_l = (buf[min_base + base + ch_l + 1] or 0.0) * combined_gain
+          if min_l > max_l then local t = max_l; max_l = min_l; min_l = t end
+          local max_r = (buf[base + ch_r + 1] or 0.0) * combined_gain
+          local min_r = (buf[min_base + base + ch_r + 1] or 0.0) * combined_gain
+          if min_r > max_r then local t = max_r; max_r = min_r; min_r = t end
+          local p = c * 2
+          chars_l[p + 1] = quantize_bipolar_char(max_l)
+          chars_l[p + 2] = quantize_bipolar_char(min_l)
+          chars_r[p + 1] = quantize_bipolar_char(max_r)
+          chars_r[p + 2] = quantize_bipolar_char(min_r)
+        else
+          local pick_ch = 0
+          if req_ch == 2 and chan_mode == 4 then pick_ch = 1 end
+          local max_v = (buf[base + pick_ch + 1] or 0.0) * combined_gain
+          local min_v = (buf[min_base + base + pick_ch + 1] or 0.0) * combined_gain
+          if min_v > max_v then local t = max_v; max_v = min_v; min_v = t end
+          local p = c * 2
+          chars_l[p + 1] = quantize_bipolar_char(max_v)
+          chars_l[p + 2] = quantize_bipolar_char(min_v)
+        end
+      end
+      got_peaks = true
+    end
+  end
+
+  if not got_peaks and reaper.CreateTakeAudioAccessor and reaper.GetAudioAccessorSamples and reaper.new_array then
+    local acc = reaper.CreateTakeAudioAccessor(take)
+    if acc then
+      local sr = 8000
+      local acc_start = reaper.GetAudioAccessorStartTime(acc) or 0.0
+      local col_dur = (slice_end - slice_start) / clip_cols
+      local samples_per_col = math.max(4, math.min(64, math.floor(col_dur * sr)))
+      local buf = reaper.new_array(samples_per_col * out_ch)
+      for c = 0, clip_cols - 1 do
+        buf.clear()
+        local t_pos = acc_start + (slice_start - item_pos) + c * col_dur
+        reaper.GetAudioAccessorSamples(acc, sr, out_ch, t_pos, samples_per_col, buf)
+        if out_ch == 2 then
+          local max_l, min_l = -1.0, 1.0
+          local max_r, min_r = -1.0, 1.0
+          local any_s = false
+          for s = 0, samples_per_col - 1 do
+            local vl = (buf[s * 2 + 1] or 0.0) * combined_gain
+            local vr = (buf[s * 2 + 2] or 0.0) * combined_gain
+            if not any_s then
+              max_l, min_l, max_r, min_r = vl, vl, vr, vr
+              any_s = true
+            else
+              if vl > max_l then max_l = vl end
+              if vl < min_l then min_l = vl end
+              if vr > max_r then max_r = vr end
+              if vr < min_r then min_r = vr end
+            end
+          end
+          if not any_s then max_l, min_l, max_r, min_r = 0.0, 0.0, 0.0, 0.0 end
+          local p = c * 2
+          chars_l[p + 1] = quantize_bipolar_char(max_l)
+          chars_l[p + 2] = quantize_bipolar_char(min_l)
+          chars_r[p + 1] = quantize_bipolar_char(max_r)
+          chars_r[p + 2] = quantize_bipolar_char(min_r)
+        else
+          local max_v, min_v = 0.0, 0.0
+          local any_s = false
+          for s = 1, samples_per_col do
+            local v = (buf[s] or 0.0) * combined_gain
+            if not any_s then
+              max_v, min_v = v, v
+              any_s = true
+            else
+              if v > max_v then max_v = v end
+              if v < min_v then min_v = v end
+            end
+          end
+          local p = c * 2
+          chars_l[p + 1] = quantize_bipolar_char(max_v)
+          chars_l[p + 2] = quantize_bipolar_char(min_v)
+        end
+      end
+      reaper.DestroyAudioAccessor(acc)
+      got_peaks = true
+    end
+  end
+
+  if not got_peaks then return nil end
+
+  local result = {
+    ch = out_ch,
+    ws = slice_start,
+    we = slice_end,
+    gain_db = gain_db,
+    wfL = table.concat(chars_l),
+    wfR = chars_r and table.concat(chars_r) or nil
+  }
+  lru_peaks_put(cache_key, result)
+  return result
+end
+
+local function extract_midi_notes_compact(take, item_pos, item_len)
+  if not take or not item_len or item_len <= 0.001 or not reaper.MIDI_CountEvts then
+    return nil, 48, 72
+  end
+  local _, note_cnt = reaper.MIDI_CountEvts(take)
+  note_cnt = note_cnt or 0
+  if note_cnt <= 0 then return {}, 48, 72 end
+
+  local collected = {}
+  local p_min = 127
+  local p_max = 0
+  for i = 0, note_cnt - 1 do
+    local ok, _, muted, startppq, endppq, _, pitch = reaper.MIDI_GetNote(take, i)
+    if ok and not muted then
+      local t_start = reaper.MIDI_GetProjTimeFromPPQPos(take, startppq) or item_pos
+      local t_end = reaper.MIDI_GetProjTimeFromPPQPos(take, endppq) or t_start
+      local s_norm = (t_start - item_pos) / item_len
+      local e_norm = (t_end - item_pos) / item_len
+      if e_norm > 0.0 and s_norm < 1.0 then
+        if s_norm < 0.0 then s_norm = 0.0 end
+        if e_norm > 1.0 then e_norm = 1.0 end
+        if e_norm > s_norm then
+          local si = math.floor(s_norm * 1000.0 + 0.5)
+          local ei = math.floor(e_norm * 1000.0 + 0.5)
+          if ei <= si then ei = math.min(1000, si + 2) end
+          local pi = math.max(0, math.min(127, math.floor(pitch or 60)))
+          if pi < p_min then p_min = pi end
+          if pi > p_max then p_max = pi end
+          collected[#collected + 1] = { si, ei, pi }
+        end
+      end
+    end
+  end
+
+  if #collected == 0 then return {}, 48, 72 end
+  if #collected > 160 then
+    local sub = {}
+    local step = #collected / 160.0
+    for k = 0, 159 do
+      local idx = math.min(#collected, math.floor(k * step) + 1)
+      sub[#sub + 1] = collected[idx]
+    end
+    collected = sub
+  end
+  return collected, p_min, p_max
+end
+
+local function get_cached_item_media_json(item, take, pos, len, item_id, view_start, view_end, target_cols)
+  if not item or not take or len <= 0.001 then return "" end
+  local is_midi = reaper.TakeIsMIDI and reaper.TakeIsMIDI(take) or false
+
+  if is_midi then
+    local start_offs = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") or 0.0
+    local playrate = reaper.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE") or 1.0
+    local midi_hash = ""
+    if reaper.MIDI_GetHash then
+      local _, h = reaper.MIDI_GetHash(take, true, "")
+      midi_hash = h or ""
+    end
+    local cache_key = string.format(
+      "%s|%s|%.4f|%.4f|%.4f|m|%s",
+      tostring(item_id),
+      get_take_stable_id(take),
+      start_offs,
+      len,
+      playrate,
+      midi_hash
+    )
+    local cached = timeline_media_cache[cache_key]
+    if cached ~= nil then return cached end
+    if timeline_media_cache_count > 600 then
+      timeline_media_cache = {}
+      timeline_media_cache_count = 0
+    end
+    local notes, p_min, p_max = extract_midi_notes_compact(take, pos, len)
+    local extra
+    if notes and #notes > 0 then
+      local n_arr = {}
+      for _, n in ipairs(notes) do
+        n_arr[#n_arr + 1] = string.format("[%d,%d,%d]", n[1], n[2], n[3])
+      end
+      extra = string.format(",\"mt\":\"m\",\"pMin\":%d,\"pMax\":%d,\"mn\":[%s]", p_min, p_max, table.concat(n_arr, ","))
+    else
+      extra = ",\"mt\":\"m\",\"pMin\":48,\"pMax\":72,\"mn\":[]"
+    end
+    timeline_media_cache[cache_key] = extra
+    timeline_media_cache_count = timeline_media_cache_count + 1
+    return extra
+  end
+
+  -- Audio clip: compute high-res bipolar Mono/Stereo waveform slice
+  local slice_start = pos
+  local slice_end = pos + len
+  local clip_cols = 96
+  if view_start and view_end and view_end > view_start + 0.05 then
+    local item_end = pos + len
+    if item_end > view_start and pos < view_end then
+      slice_start = math.max(pos, view_start)
+      slice_end = math.min(item_end, view_end)
+      local view_dur = view_end - view_start
+      local cols_budget = math.max(160, math.min(600, math.floor(target_cols or 360)))
+      clip_cols = math.max(24, math.min(480, math.floor(((slice_end - slice_start) / view_dur) * cols_budget)))
+    else
+      clip_cols = 48
+    end
+  end
+
+  local wf = extract_bipolar_waveform_slice(item, take, pos, len, slice_start, slice_end, clip_cols, item_id)
+  if wf and wf.wfL and wf.wfL ~= "" then
+    local gain_part = (math.abs(wf.gain_db) > 0.1) and string.format(",\"gainDb\":%.2f", wf.gain_db) or ""
+    local r_part = (wf.ch == 2 and wf.wfR) and string.format(",\"wfR\":%s", json_str(wf.wfR)) or ""
+    return string.format(
+      ",\"mt\":\"a\",\"ch\":%d,\"ws\":%.4f,\"we\":%.4f%s,\"wfL\":%s%s",
+      wf.ch,
+      wf.ws,
+      wf.we,
+      gain_part,
+      json_str(wf.wfL),
+      r_part
+    )
+  end
+  return ",\"mt\":\"a\",\"ch\":1"
+end
+
+local function publish_timeline(view_start, view_end, target_cols)
   local proj_len = reaper.GetProjectLength(0) or 0.0
   local loop_start, loop_end = reaper.GetSet_LoopTimeRange(false, true, 0, 0, false)
   local track_count = reaper.CountTracks(0)
@@ -1823,14 +3046,18 @@ local function publish_timeline()
           if take then
             take_name = reaper.GetTakeName(take) or ""
           end
+          local item_id = get_item_stable_id(item, t, m)
+          local media_extra = get_cached_item_media_json(item, take, pos, len, item_id, view_start, view_end, target_cols)
 
           items_json[#items_json + 1] = string.format(
-            "{\"p\":%.4f,\"l\":%.4f,\"m\":%s,\"c\":%s,\"n\":%s}",
+            "{\"id\":%s,\"p\":%.4f,\"l\":%.4f,\"m\":%s,\"c\":%s,\"n\":%s%s}",
+            json_str(item_id),
             pos,
             len,
             muted and "true" or "false",
             json_str(item_col_hex),
-            json_str(take_name)
+            json_str(take_name),
+            media_extra
           )
           exported_items = exported_items + 1
         end
@@ -1858,12 +3085,83 @@ local function publish_timeline()
   reaper.SetExtState(SECTION, TIMELINE_KEY, payload, false)
 end
 
-local function publish_fx_info(track_idx, fx_idx, page, page_size, seq_tag, err_msg)
+local function publish_timeline_peaks(view_start, view_end, target_cols, seq_tag)
+  local vs = math.max(0.0, tonumber(view_start) or 0.0)
+  local ve = tonumber(view_end) or (vs + 30.0)
+  if ve <= vs + 0.05 then ve = vs + 10.0 end
+  local cols_budget = math.max(160, math.min(600, math.floor(tonumber(target_cols) or 360)))
+  local view_dur = ve - vs
+
+  local slices = {}
+  local track_count = reaper.CountTracks(0) or 0
+  local exported = 0
+
+  for t = 1, track_count do
+    local track = reaper.GetTrack(0, t - 1)
+    if track then
+      local item_count = reaper.CountTrackMediaItems(track) or 0
+      for m = 0, item_count - 1 do
+        if exported >= 120 then break end
+        local item = reaper.GetTrackMediaItem(track, m)
+        if item then
+          local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION") or 0.0
+          local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH") or 0.0
+          local item_end = pos + len
+          if len > 0.001 and item_end > vs and pos < ve then
+            local take = reaper.GetActiveTake(item)
+            if take and not (reaper.TakeIsMIDI and reaper.TakeIsMIDI(take)) then
+              local vis_start = math.max(pos, vs)
+              local vis_end = math.min(item_end, ve)
+              local frac = (vis_end - vis_start) / view_dur
+              local clip_cols = math.max(24, math.min(480, math.floor(frac * cols_budget + 0.5)))
+              local item_id = get_item_stable_id(item, t, m)
+              local wf = extract_bipolar_waveform_slice(item, take, pos, len, vis_start, vis_end, clip_cols, item_id)
+              if wf and wf.wfL and wf.wfL ~= "" then
+                local gain_part = (math.abs(wf.gain_db) > 0.1) and string.format(",\"gainDb\":%.2f", wf.gain_db) or ""
+                local r_part = (wf.ch == 2 and wf.wfR) and string.format(",\"wfR\":%s", json_str(wf.wfR)) or ""
+                slices[#slices + 1] = string.format(
+                  "{\"t\":%d,\"id\":%s,\"p\":%.4f,\"l\":%.4f,\"ch\":%d,\"ws\":%.4f,\"we\":%.4f%s,\"wfL\":%s%s}",
+                  t,
+                  json_str(item_id),
+                  pos,
+                  len,
+                  wf.ch,
+                  wf.ws,
+                  wf.we,
+                  gain_part,
+                  json_str(wf.wfL),
+                  r_part
+                )
+                exported = exported + 1
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local payload = string.format(
+    "{\"ts\":%d,\"seq\":%s,\"vs\":%.4f,\"ve\":%.4f,\"slices\":[%s]}",
+    now_ms(),
+    json_str(seq_tag or ""),
+    vs,
+    ve,
+    table.concat(slices, ",")
+  )
+  reaper.SetExtState(SECTION, TIMELINE_PEAKS_KEY, payload, false)
+end
+
+local function publish_fx_info(track_idx, user_fx_idx, page, page_size, seq_tag, err_msg, optional_guid)
   local track = get_track(track_idx)
-  if not track or fx_idx == nil or fx_idx < 0 or fx_idx >= reaper.TrackFX_GetCount(track) then
+  local fx_idx = track and resolve_physical_fx_index(track, user_fx_idx, optional_guid) or nil
+  if not track or fx_idx == nil or fx_idx < 0 or fx_idx >= reaper.TrackFX_GetCount(track) or is_rta_fx(track, fx_idx) then
     reaper.SetExtState(SECTION, FX_INFO_KEY, "{\"error\":\"FX not found\"}", false)
     return
   end
+
+  local reported_fx_idx = get_user_fx_index_for_physical(track, fx_idx) or user_fx_idx or 0
+  local fx_guid = (reaper.TrackFX_GetFXGUID and reaper.TrackFX_GetFXGUID(track, fx_idx)) or ""
 
   page = math.max(0, math.floor(page or 0))
   page_size = math.max(1, math.min(64, math.floor(page_size or 32)))
@@ -1912,6 +3210,7 @@ local function publish_fx_info(track_idx, fx_idx, page, page_size, seq_tag, err_
   local bands_json = {}
   local reaeq_json = "null"
   local eq_json = "null"
+  local dynamics_json = "null"
   local is_reaeq = fx_name and fx_name:lower():find("reaeq", 1, true) ~= nil
 
   if is_reaeq then
@@ -1995,16 +3294,24 @@ local function publish_fx_info(track_idx, fx_idx, page, page_size, seq_tag, err_
     local generic_eq = inspect_generic_eq(track, fx_idx, fx_name)
     if generic_eq then
       eq_json = serialize_eq_info_json(generic_eq)
+    else
+      -- Core dynamics detection (Compressor, Gate/Expander, Limiter)
+      local dyn = inspect_dynamics_plugin(track, fx_idx, fx_name)
+      if dyn then
+        dynamics_json = serialize_dynamics_json(dyn)
+      end
     end
   end
 
   local err_json = (err_msg and err_msg ~= "") and json_str(err_msg) or "null"
   local payload = string.format(
-    "{\"ts\":%d,\"seq\":%s,\"ti\":%d,\"fi\":%d,\"n\":%s,\"en\":%s,\"pr\":%s,\"pc\":%d,\"pg\":%d,\"ps\":%d,\"wet\":%s,\"params\":[%s],\"bands\":[%s],\"reaeq\":%s,\"eq\":%s,\"err\":%s}",
+    "{\"ts\":%d,\"seq\":%s,\"ti\":%d,\"fi\":%d,\"i\":%d,\"guid\":%s,\"n\":%s,\"en\":%s,\"pr\":%s,\"pc\":%d,\"pg\":%d,\"ps\":%d,\"wet\":%s,\"params\":[%s],\"bands\":[%s],\"reaeq\":%s,\"eq\":%s,\"dynamics\":%s,\"err\":%s}",
     now_ms(),
     json_str(seq_tag or ""),
     track_idx,
-    fx_idx,
+    reported_fx_idx,
+    reported_fx_idx,
+    json_str(fx_guid),
     json_str(fx_name or ""),
     enabled and "true" or "false",
     json_str(preset_name or ""),
@@ -2016,6 +3323,7 @@ local function publish_fx_info(track_idx, fx_idx, page, page_size, seq_tag, err_
     table.concat(bands_json, ","),
     reaeq_json,
     eq_json,
+    dynamics_json,
     err_json
   )
   reaper.SetExtState(SECTION, FX_INFO_KEY, payload, false)
@@ -2044,7 +3352,7 @@ local function split_pipes(str)
   return parts
 end
 
-local function apply_reaeq_band_values(track, track_idx, fx_idx, band_idx, freq_str, gain_str, bw_str, enabled_str, seq)
+local function apply_reaeq_band_values(track, track_idx, fx_idx, band_idx, freq_str, gain_str, bw_str, enabled_str, seq, reported_user_idx)
   local base_p = band_idx * 3
   local freq_p = base_p
   local gain_p = base_p + 1
@@ -2091,7 +3399,7 @@ local function apply_reaeq_band_values(track, track_idx, fx_idx, band_idx, freq_
     reaper.TrackFX_SetNamedConfigParm(track, fx_idx, "BANDENABLED" .. tostring(band_idx), en_val)
   end
 
-  publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq)
+  publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq, reported_user_idx)
 end
 
 local function execute_command(raw_cmd)
@@ -2108,6 +3416,7 @@ local function execute_command(raw_cmd)
     LIST_INSTALLED_FX = true,
     SET_TEMPO = true,
     GET_TIMELINE = true,
+    GET_TIMELINE_PEAKS = true,
     SET_LOOP = true,
     CLEAR_LOOP = true,
     GET_FX_INFO = true,
@@ -2126,7 +3435,17 @@ local function execute_command(raw_cmd)
     GET_INPUTS = true,
     SET_TRACK_INPUT = true,
     SET_AUTOMODE = true,
-    SET_GLOBAL_AUTOMODE = true
+    SET_GLOBAL_AUTOMODE = true,
+    RTA_ATTACH = true,
+    RTA_DETACH = true,
+    RTA_PING = true,
+    SET_DYN_PARAM = true,
+    GET_MARKERS = true,
+    ADD_MARKER = true,
+    ADD_REGION = true,
+    EDIT_MARKER = true,
+    DELETE_MARKER = true,
+    STOP_REC_RETAKE = true
   }
 
   local seq = ""
@@ -2143,6 +3462,201 @@ local function execute_command(raw_cmd)
     last_seq = seq
     action = parts[2]
     arg_offset = 3
+  end
+
+  -- Keep RTA watchdog alive whenever client interacts with FX or pings RTA
+  if rta_state.active and (
+    action == "RTA_PING"
+    or action == "GET_FX_INFO"
+    or action == "SET_FX_PARAM"
+    or action == "SET_DYN_PARAM"
+    or action == "SET_EQ_BAND"
+    or action == "SET_REAEQ_BAND"
+    or action == "TOGGLE_FX"
+  ) then
+    rta_state.last_ping = reaper.time_precise()
+  end
+
+  -- === RTA Audio Tap Commands ===
+
+  if action == "RTA_PING" then
+    return
+  end
+
+  if action == "RTA_ATTACH" then
+    local track_idx = tonumber(parts[arg_offset])
+    local target_fx_idx = tonumber(parts[arg_offset + 1]) or 0
+    local position = parts[arg_offset + 2] or "post"
+    local target_guid = parts[arg_offset + 3] or ""
+    local ok, err_msg = attach_rta(track_idx, target_fx_idx, position, target_guid)
+    if ok then
+      publish_rta_data()
+      publish_cmd_result(seq, true, "", string.format("\"pos\":%s", json_str(rta_state.position)))
+    else
+      publish_cmd_result(seq, false, err_msg or "Failed to attach RTA")
+    end
+    return
+  end
+
+  if action == "RTA_DETACH" then
+    detach_rta()
+    publish_cmd_result(seq, true, "")
+    return
+  end
+
+  -- === Calibrated Dynamics Parameter Setter ===
+
+  if action == "SET_DYN_PARAM" then
+    local track_idx = tonumber(parts[arg_offset])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
+    local param_idx = tonumber(parts[arg_offset + 2])
+    local target_val = tonumber(parts[arg_offset + 3])
+    local unit_kind = (parts[arg_offset + 4] or "norm"):lower()
+    local fallback_min = tonumber(parts[arg_offset + 5]) or 0.0
+    local fallback_max = tonumber(parts[arg_offset + 6]) or 1.0
+    local opt_guid = parts[arg_offset + 7] or ""
+    local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
+    if track and fx_idx and param_idx and target_val then
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
+      local norm_val = find_norm_for_dynamics_value(track, fx_idx, param_idx, target_val, unit_kind, fallback_min, fallback_max)
+      reaper.TrackFX_SetParamNormalized(track, fx_idx, param_idx, norm_val)
+      local actual = reaper.TrackFX_GetParamNormalized(track, fx_idx, param_idx) or norm_val
+      local _, fmt = reaper.TrackFX_GetFormattedParamValue(track, fx_idx, param_idx, "")
+      local parsed_val = parse_dynamics_unit_value(fmt, unit_kind) or target_val
+      local ack = string.format(
+        "{\"ts\":%d,\"seq\":%s,\"ti\":%d,\"fi\":%d,\"pi\":%d,\"v\":%.6f,\"f\":%s,\"val\":%.3f}",
+        now_ms(),
+        json_str(seq),
+        track_idx,
+        user_idx,
+        param_idx,
+        actual,
+        json_str(fmt or ""),
+        parsed_val
+      )
+      reaper.SetExtState(SECTION, FX_PARAM_ACK_KEY, ack, false)
+    end
+    return
+  end
+
+  -- === Complete Marker & Region CRUD ===
+
+  if action == "GET_MARKERS" then
+    publish_markers(seq)
+    return
+  end
+
+  if action == "ADD_MARKER" then
+    local pos_arg = tostring(parts[arg_offset] or "CUR"):gsub("^%s+", ""):gsub("%s+$", "")
+    local name = parts[arg_offset + 1] or ""
+    local color_arg = tostring(parts[arg_offset + 2] or "DEFAULT"):gsub("^%s+", ""):gsub("%s+$", ""):upper()
+    local pos
+    if pos_arg:upper() == "CUR" or pos_arg == "" then
+      local ps = reaper.GetPlayState() or 0
+      pos = ((ps & 1) ~= 0 or (ps & 4) ~= 0) and (reaper.GetPlayPosition() or 0.0) or (reaper.GetCursorPosition() or 0.0)
+    else
+      pos = math.max(0.0, tonumber(pos_arg) or 0.0)
+    end
+    local native_col = 0
+    if color_arg ~= "DEFAULT" and color_arg ~= "0" and color_arg ~= "" then
+      local r, g, b = parse_hex_color(color_arg)
+      if r and g and b then
+        native_col = reaper.ColorToNative(r, g, b) | 0x1000000
+      end
+    end
+    reaper.Undo_BeginBlock()
+    local new_id = reaper.AddProjectMarker2(0, false, pos, 0.0, name, -1, native_col)
+    reaper.Undo_EndBlock("ReaMix: Add Marker", -1)
+    publish_markers(seq)
+    publish_cmd_result(seq, new_id ~= nil and new_id >= 0, (new_id and new_id >= 0) and "" or "Failed to add marker", string.format("\"id\":%d", new_id or -1))
+    return
+  end
+
+  if action == "ADD_REGION" then
+    local start_sec = math.max(0.0, tonumber(parts[arg_offset]) or 0.0)
+    local end_sec = tonumber(parts[arg_offset + 1]) or (start_sec + 4.0)
+    local name = parts[arg_offset + 2] or ""
+    local color_arg = tostring(parts[arg_offset + 3] or "DEFAULT"):gsub("^%s+", ""):gsub("%s+$", ""):upper()
+    if end_sec <= start_sec + 0.01 then
+      publish_cmd_result(seq, false, "Region end must be after start (set a loop/time selection first).")
+      return
+    end
+    local native_col = 0
+    if color_arg ~= "DEFAULT" and color_arg ~= "0" and color_arg ~= "" then
+      local r, g, b = parse_hex_color(color_arg)
+      if r and g and b then
+        native_col = reaper.ColorToNative(r, g, b) | 0x1000000
+      end
+    end
+    reaper.Undo_BeginBlock()
+    local new_id = reaper.AddProjectMarker2(0, true, start_sec, end_sec, name, -1, native_col)
+    reaper.Undo_EndBlock("ReaMix: Add Region", -1)
+    publish_markers(seq)
+    publish_cmd_result(seq, new_id ~= nil and new_id >= 0, (new_id and new_id >= 0) and "" or "Failed to add region", string.format("\"id\":%d", new_id or -1))
+    return
+  end
+
+  if action == "EDIT_MARKER" then
+    local enum_idx = tonumber(parts[arg_offset])
+    local is_rgn = (parts[arg_offset + 1] == "1" or tostring(parts[arg_offset + 1]):lower() == "true")
+    local id_num = tonumber(parts[arg_offset + 2]) or -1
+    local start_sec = math.max(0.0, tonumber(parts[arg_offset + 3]) or 0.0)
+    local end_sec = math.max(start_sec, tonumber(parts[arg_offset + 4]) or start_sec)
+    local new_name = parts[arg_offset + 5] or ""
+    local color_arg = tostring(parts[arg_offset + 6] or "KEEP"):gsub("^%s+", ""):gsub("%s+$", ""):upper()
+
+    if enum_idx == nil or enum_idx < 0 then
+      publish_cmd_result(seq, false, "Invalid marker index.")
+      return
+    end
+
+    local native_col = 0
+    if color_arg == "DEFAULT" or color_arg == "0" then
+      native_col = 0
+    elseif color_arg == "KEEP" or color_arg == "" then
+      local rv, _, _, _, _, _, cur_col = reaper.EnumProjectMarkers3(0, enum_idx)
+      native_col = (rv ~= 0 and cur_col) and math.floor(cur_col) or 0
+    else
+      local r, g, b = parse_hex_color(color_arg)
+      if r and g and b then
+        native_col = reaper.ColorToNative(r, g, b) | 0x1000000
+      end
+    end
+
+    local flags = (new_name == "") and 1 or 0
+    reaper.Undo_BeginBlock()
+    local ok = reaper.SetProjectMarkerByIndex2(0, enum_idx, is_rgn, start_sec, end_sec, id_num, new_name, native_col, flags)
+    reaper.Undo_EndBlock("ReaMix: Edit Marker/Region", -1)
+    publish_markers(seq)
+    publish_cmd_result(seq, ok == true, ok and "" or "Failed to update marker/region.")
+    return
+  end
+
+  if action == "DELETE_MARKER" then
+    local enum_idx = tonumber(parts[arg_offset])
+    if enum_idx == nil or enum_idx < 0 then
+      publish_cmd_result(seq, false, "Invalid marker index.")
+      return
+    end
+    reaper.Undo_BeginBlock()
+    local ok = reaper.DeleteProjectMarkerByIndex(0, enum_idx)
+    reaper.Undo_EndBlock("ReaMix: Delete Marker/Region", -1)
+    publish_markers(seq)
+    publish_cmd_result(seq, ok == true, ok and "" or "Failed to delete marker/region.")
+    return
+  end
+
+  -- === Non-Blocking Recording Retake ===
+
+  if action == "STOP_REC_RETAKE" then
+    reaper.Main_OnCommand(40668, 0) -- Stop & Delete All Recorded Media (zero PC popup)
+    local target_pos = math.max(0.0, last_rec_start_pos or 0.0)
+    reaper.SetEditCurPos(target_pos, true, false)
+    reaper.Main_OnCommand(1013, 0)  -- Record immediately from saved start position
+    was_recording = true
+    publish_cmd_result(seq, true, "")
+    return
   end
 
   -- === Automation Modes ===
@@ -2194,25 +3708,28 @@ local function execute_command(raw_cmd)
 
   if action == "SET_EQ_BAND" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local slot_idx = tonumber(parts[arg_offset + 2])
     local freq_str = parts[arg_offset + 3] or "-"
     local gain_str = parts[arg_offset + 4] or "-"
     local q_str = parts[arg_offset + 5] or "-"
     local enabled_str = parts[arg_offset + 6] or "-"
     local shape_norm_str = parts[arg_offset + 7] or "-"
+    local opt_guid = parts[arg_offset + 8] or ""
 
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if not track or not fx_idx or not slot_idx or slot_idx < 1 then
       publish_cmd_result(seq, false, "Invalid track/FX/slot index.")
       return
     end
+    local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
 
     local _, fx_name = reaper.TrackFX_GetFXName(track, fx_idx, "")
     if fx_name and fx_name:lower():find("reaeq", 1, true) then
-      apply_reaeq_band_values(track, track_idx, fx_idx, slot_idx - 1, freq_str, gain_str, q_str, enabled_str, seq)
+      apply_reaeq_band_values(track, track_idx, fx_idx, slot_idx - 1, freq_str, gain_str, q_str, enabled_str, seq, user_idx)
       if enabled_str ~= "-" and enabled_str ~= "" then
-        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+        publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
       end
       return
     end
@@ -2270,24 +3787,27 @@ local function execute_command(raw_cmd)
       end
     end
 
-    publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq)
+    publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq, user_idx)
     if structural_change then
       publish_cmd_result(seq, true, "")
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
     end
     return
   end
 
   if action == "ADD_EQ_BAND" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local band_type_arg = parts[arg_offset + 2] or "band"
     local freq_hz = tonumber(parts[arg_offset + 3]) or 1000.0
+    local opt_guid = parts[arg_offset + 4] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if not track or not fx_idx then
       publish_cmd_result(seq, false, "Invalid track or FX index.")
       return
     end
+    local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
 
     local _, fx_name = reaper.TrackFX_GetFXName(track, fx_idx, "")
     if fx_name and fx_name:lower():find("reaeq", 1, true) then
@@ -2295,7 +3815,7 @@ local function execute_command(raw_cmd)
       local canonical = num_code and resolve_reaeq_type_name(nil, num_code) or band_type_arg
       local ok, err = modify_reaeq_bands_via_vst_chunk(track, fx_idx, "ADD", canonical, freq_hz)
       publish_cmd_result(seq, ok, err)
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, ok and "" or err)
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, ok and "" or err, opt_guid)
       return
     end
 
@@ -2318,7 +3838,7 @@ local function execute_command(raw_cmd)
       end
       if not target_slot then
         publish_cmd_result(seq, false, "Maximum band count reached for this EQ plugin.")
-        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "Maximum band count reached.")
+        publish_fx_info(track_idx, user_idx, 0, 32, seq, "Maximum band count reached.", opt_guid)
         return
       end
     else
@@ -2335,7 +3855,7 @@ local function execute_command(raw_cmd)
       end
       if not target_slot then
         publish_cmd_result(seq, false, "All fixed bands on this EQ are already active.")
-        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+        publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
         return
       end
     end
@@ -2380,25 +3900,28 @@ local function execute_command(raw_cmd)
     reaper.Undo_EndBlock("ReaMix: Add EQ Band", -1)
 
     publish_cmd_result(seq, true, "", string.format("\"slot\":%d", target_slot.slot))
-    publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+    publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
     return
   end
 
   if action == "DELETE_EQ_BAND" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local slot_idx = tonumber(parts[arg_offset + 2])
+    local opt_guid = parts[arg_offset + 3] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if not track or not fx_idx or not slot_idx or slot_idx < 1 then
       publish_cmd_result(seq, false, "Invalid track, FX, or band slot.")
       return
     end
+    local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
 
     local _, fx_name = reaper.TrackFX_GetFXName(track, fx_idx, "")
     if fx_name and fx_name:lower():find("reaeq", 1, true) then
       local ok, err = modify_reaeq_bands_via_vst_chunk(track, fx_idx, "DELETE", slot_idx - 1, nil)
       publish_cmd_result(seq, ok, err)
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, ok and "" or err)
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, ok and "" or err, opt_guid)
       return
     end
 
@@ -2420,13 +3943,13 @@ local function execute_command(raw_cmd)
       reaper.TrackFX_SetParamNormalized(track, fx_idx, s.usedParam, 0.0)
       reaper.Undo_EndBlock("ReaMix: Delete EQ Band", -1)
       publish_cmd_result(seq, true, "")
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
     elseif s.enableParam ~= nil then
       reaper.Undo_BeginBlock()
       reaper.TrackFX_SetParamNormalized(track, fx_idx, s.enableParam, s.enableInvert and 1.0 or 0.0)
       reaper.Undo_EndBlock("ReaMix: Bypass EQ Band", -1)
       publish_cmd_result(seq, true, "")
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
     else
       publish_cmd_result(seq, false, "This EQ plugin does not support deleting bands.")
     end
@@ -2435,13 +3958,16 @@ local function execute_command(raw_cmd)
 
   if action == "RESET_EQ_BAND" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local slot_idx = tonumber(parts[arg_offset + 2])
+    local opt_guid = parts[arg_offset + 3] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if not track or not fx_idx or not slot_idx or slot_idx < 1 then
       publish_cmd_result(seq, false, "Invalid track, FX, or band slot.")
       return
     end
+    local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
 
     local _, fx_name = reaper.TrackFX_GetFXName(track, fx_idx, "")
     if fx_name and fx_name:lower():find("reaeq", 1, true) then
@@ -2461,9 +3987,9 @@ local function execute_command(raw_cmd)
         reaper.TrackFX_SetParam(track, fx_idx, gain_p, math.max(min_g, math.min(max_g, max_g / 4.0)))
         reaper.TrackFX_SetParam(track, fx_idx, bw_p, math.max(min_b, math.min(max_b, max_b / 4.0)))
         reaper.Undo_EndBlock("ReaMix: Reset ReaEQ Band", -1)
-        publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq)
+        publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq, user_idx)
         publish_cmd_result(seq, true, "")
-        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+        publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
       end
       return
     end
@@ -2491,9 +4017,9 @@ local function execute_command(raw_cmd)
       reaper.TrackFX_SetParamNormalized(track, fx_idx, s.qParam, qn)
     end
     reaper.Undo_EndBlock("ReaMix: Reset EQ Band", -1)
-    publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq)
+    publish_generic_eq_band_ack(track, track_idx, fx_idx, s, struct, seq, user_idx)
     publish_cmd_result(seq, true, "")
-    publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+    publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
     return
   end
 
@@ -2501,11 +4027,14 @@ local function execute_command(raw_cmd)
 
   if action == "SET_REAEQ_BANDTYPE" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local band_idx = tonumber(parts[arg_offset + 2])
     local type_name = (parts[arg_offset + 3] or "band"):lower()
+    local opt_guid = parts[arg_offset + 4] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if track and fx_idx and band_idx and band_idx >= 0 then
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
       local target_int = canonical_type_to_reaeq_int(type_name)
       reaper.Undo_BeginBlock()
       reaper.TrackFX_SetNamedConfigParm(track, fx_idx, "BANDTYPE" .. tostring(band_idx), tostring(target_int))
@@ -2518,7 +4047,7 @@ local function execute_command(raw_cmd)
       end
       reaper.Undo_EndBlock("ReaMix: Change ReaEQ Band Type", -1)
       publish_cmd_result(seq, true, "")
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
     else
       publish_cmd_result(seq, false, "Invalid track/FX/band index.")
     end
@@ -2527,30 +4056,36 @@ local function execute_command(raw_cmd)
 
   if action == "SET_REAEQ_BAND" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local band_idx = tonumber(parts[arg_offset + 2])
     local freq_str = parts[arg_offset + 3] or "-"
     local gain_str = parts[arg_offset + 4] or "-"
     local bw_str = parts[arg_offset + 5] or "-"
+    local opt_guid = parts[arg_offset + 6] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if track and fx_idx and band_idx and band_idx >= 0 then
-      apply_reaeq_band_values(track, track_idx, fx_idx, band_idx, freq_str, gain_str, bw_str, "-", seq)
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
+      apply_reaeq_band_values(track, track_idx, fx_idx, band_idx, freq_str, gain_str, bw_str, "-", seq, user_idx)
     end
     return
   end
 
   if action == "ADD_REAEQ_BAND" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local band_type_arg = parts[arg_offset + 2] or "band"
     local freq_hz = tonumber(parts[arg_offset + 3]) or 1000.0
+    local opt_guid = parts[arg_offset + 4] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if track and fx_idx then
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
       local num_code = tonumber(band_type_arg)
       local canonical = num_code and resolve_reaeq_type_name(nil, num_code) or band_type_arg
       local ok, err = modify_reaeq_bands_via_vst_chunk(track, fx_idx, "ADD", canonical, freq_hz)
       publish_cmd_result(seq, ok, err)
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, ok and "" or err)
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, ok and "" or err, opt_guid)
     else
       publish_cmd_result(seq, false, "Invalid track or FX index.")
     end
@@ -2559,13 +4094,16 @@ local function execute_command(raw_cmd)
 
   if action == "DELETE_REAEQ_BAND" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local band_idx = tonumber(parts[arg_offset + 2])
+    local opt_guid = parts[arg_offset + 3] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if track and fx_idx and band_idx then
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
       local ok, err = modify_reaeq_bands_via_vst_chunk(track, fx_idx, "DELETE", band_idx, nil)
       publish_cmd_result(seq, ok, err)
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, ok and "" or err)
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, ok and "" or err, opt_guid)
     else
       publish_cmd_result(seq, false, "Invalid track, FX, or band index.")
     end
@@ -2574,10 +4112,13 @@ local function execute_command(raw_cmd)
 
   if action == "RESET_REAEQ_BAND" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local band_idx = tonumber(parts[arg_offset + 2])
+    local opt_guid = parts[arg_offset + 3] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if track and fx_idx and band_idx and band_idx >= 0 then
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
       local gain_p = band_idx * 3 + 1
       local bw_p = band_idx * 3 + 2
       local num_params = reaper.TrackFX_GetNumParams(track, fx_idx) or 0
@@ -2593,9 +4134,9 @@ local function execute_command(raw_cmd)
         reaper.TrackFX_SetParam(track, fx_idx, gain_p, math.max(min_g, math.min(max_g, max_g / 4.0)))
         reaper.TrackFX_SetParam(track, fx_idx, bw_p, math.max(min_b, math.min(max_b, max_b / 4.0)))
         reaper.Undo_EndBlock("ReaMix: Reset ReaEQ Band", -1)
-        publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq)
+        publish_reaeq_band_ack(track, track_idx, fx_idx, band_idx, freq_p, gain_p, bw_p, seq, user_idx)
         publish_cmd_result(seq, true, "")
-        publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+        publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
       end
     end
     return
@@ -2631,7 +4172,18 @@ local function execute_command(raw_cmd)
   -- === Timeline & Loop ===
 
   if action == "GET_TIMELINE" then
-    publish_timeline()
+    local vs = tonumber(parts[arg_offset])
+    local ve = tonumber(parts[arg_offset + 1])
+    local tcols = tonumber(parts[arg_offset + 2])
+    publish_timeline(vs, ve, tcols)
+    return
+  end
+
+  if action == "GET_TIMELINE_PEAKS" then
+    local vs = tonumber(parts[arg_offset]) or 0.0
+    local ve = tonumber(parts[arg_offset + 1]) or (vs + 30.0)
+    local tcols = tonumber(parts[arg_offset + 2]) or 360
+    publish_timeline_peaks(vs, ve, tcols, seq)
     return
   end
 
@@ -2668,19 +4220,23 @@ local function execute_command(raw_cmd)
     local fx_idx = tonumber(parts[arg_offset + 1])
     local page = tonumber(parts[arg_offset + 2]) or 0
     local page_size = tonumber(parts[arg_offset + 3]) or 32
+    local opt_guid = parts[arg_offset + 4] or ""
     if track_idx and fx_idx then
-      publish_fx_info(track_idx, fx_idx, page, page_size, seq, "")
+      publish_fx_info(track_idx, fx_idx, page, page_size, seq, "", opt_guid)
     end
     return
   end
 
   if action == "SET_FX_PARAM" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local param_idx = tonumber(parts[arg_offset + 2])
     local norm_val = tonumber(parts[arg_offset + 3])
+    local opt_guid = parts[arg_offset + 4] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if track and fx_idx and param_idx and norm_val then
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
       if norm_val < 0.0 then norm_val = 0.0 end
       if norm_val > 1.0 then norm_val = 1.0 end
       reaper.TrackFX_SetParamNormalized(track, fx_idx, param_idx, norm_val)
@@ -2691,7 +4247,7 @@ local function execute_command(raw_cmd)
         now_ms(),
         json_str(seq),
         track_idx,
-        fx_idx,
+        user_idx,
         param_idx,
         actual,
         json_str(fmt or "")
@@ -2703,29 +4259,35 @@ local function execute_command(raw_cmd)
 
   if action == "SET_FX_CONFIG" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local parm_name = parts[arg_offset + 2] or ""
     local parm_val = parts[arg_offset + 3] or ""
+    local opt_guid = parts[arg_offset + 4] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if track and fx_idx and parm_name ~= "" then
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
       reaper.Undo_BeginBlock()
       reaper.TrackFX_SetNamedConfigParm(track, fx_idx, parm_name, parm_val)
       reaper.Undo_EndBlock("ReaMix: Set FX Config " .. parm_name, -1)
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
     end
     return
   end
 
   if action == "FX_PRESET" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
     local delta = tonumber(parts[arg_offset + 2]) or 1
+    local opt_guid = parts[arg_offset + 3] or ""
     local track = get_track(track_idx)
+    local fx_idx = track and resolve_physical_fx_index(track, raw_fx_idx, opt_guid) or nil
     if track and fx_idx then
+      local user_idx = get_user_fx_index_for_physical(track, fx_idx) or raw_fx_idx
       reaper.Undo_BeginBlock()
       reaper.TrackFX_NavigatePresets(track, fx_idx, delta)
       reaper.Undo_EndBlock("ReaMix: Navigate FX Preset", -1)
-      publish_fx_info(track_idx, fx_idx, 0, 32, seq, "")
+      publish_fx_info(track_idx, user_idx, 0, 32, seq, "", opt_guid)
     end
     return
   end
@@ -2820,13 +4382,15 @@ local function execute_command(raw_cmd)
       reaper.Undo_EndBlock("ReaMix: Add FX " .. ((cached_meta and cached_meta.n) or plugin_name), -1)
       publish_fx_list(track_idx)
       if added_idx ~= nil and added_idx >= 0 then
+        local user_added_idx = get_user_fx_index_for_physical(track, added_idx) or added_idx
+        local added_guid = (reaper.TrackFX_GetFXGUID and reaper.TrackFX_GetFXGUID(track, added_idx)) or ""
         local _, added_name = reaper.TrackFX_GetFXName(track, added_idx, "")
         local clean_added, _, _ = clean_plugin_display_name(added_name or (cached_meta and cached_meta.n) or plugin_name, plugin_name)
         publish_cmd_result(
           seq,
           true,
           "",
-          string.format("\"fxIdx\":%d,\"name\":%s", added_idx, json_str(clean_added or added_name or plugin_name))
+          string.format("\"fxIdx\":%d,\"guid\":%s,\"name\":%s", user_added_idx, json_str(added_guid), json_str(clean_added or added_name or plugin_name))
         )
       else
         local clean_err, _, _ = clean_plugin_display_name((cached_meta and cached_meta.n) or plugin_name, plugin_name)
@@ -2840,28 +4404,62 @@ local function execute_command(raw_cmd)
 
   if action == "TOGGLE_FX" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
+    local opt_guid = parts[arg_offset + 2] or ""
     local track = get_track(track_idx)
-    if track and fx_idx and fx_idx >= 0 and fx_idx < reaper.TrackFX_GetCount(track) then
-      reaper.Undo_BeginBlock()
-      local currently_enabled = reaper.TrackFX_GetEnabled(track, fx_idx)
-      reaper.TrackFX_SetEnabled(track, fx_idx, not currently_enabled)
-      reaper.Undo_EndBlock("ReaMix: Toggle FX Bypass", -1)
-      publish_fx_list(track_idx)
+    if not track then
+      publish_cmd_result(seq, false, "Track not found")
+      return
     end
+    local phys_idx = resolve_physical_fx_index(track, raw_fx_idx, opt_guid)
+    if phys_idx == nil then
+      publish_cmd_result(seq, false, "FX not found")
+      return
+    end
+    if is_rta_fx(track, phys_idx) then
+      publish_cmd_result(seq, false, "Refused to modify internal RTA helper")
+      return
+    end
+    reaper.Undo_BeginBlock()
+    local currently_enabled = reaper.TrackFX_GetEnabled(track, phys_idx)
+    reaper.TrackFX_SetEnabled(track, phys_idx, not currently_enabled)
+    reaper.Undo_EndBlock("ReaMix: Toggle FX Bypass", -1)
+    local confirmed_enabled = reaper.TrackFX_GetEnabled(track, phys_idx)
+    local user_idx = get_user_fx_index_for_physical(track, phys_idx) or raw_fx_idx or 0
+    local fx_guid = (reaper.TrackFX_GetFXGUID and reaper.TrackFX_GetFXGUID(track, phys_idx)) or ""
+    publish_fx_list(track_idx)
+    publish_cmd_result(
+      seq,
+      true,
+      "",
+      string.format("\"enabled\":%s,\"i\":%d,\"guid\":%s", confirmed_enabled and "true" or "false", user_idx, json_str(fx_guid))
+    )
     return
   end
 
   if action == "REMOVE_FX" then
     local track_idx = tonumber(parts[arg_offset])
-    local fx_idx = tonumber(parts[arg_offset + 1])
+    local raw_fx_idx = tonumber(parts[arg_offset + 1])
+    local opt_guid = parts[arg_offset + 2] or ""
     local track = get_track(track_idx)
-    if track and fx_idx and fx_idx >= 0 and fx_idx < reaper.TrackFX_GetCount(track) then
-      reaper.Undo_BeginBlock()
-      reaper.TrackFX_Delete(track, fx_idx)
-      reaper.Undo_EndBlock("ReaMix: Remove FX", -1)
-      publish_fx_list(track_idx)
+    if not track then
+      publish_cmd_result(seq, false, "Track not found")
+      return
     end
+    local phys_idx = resolve_physical_fx_index(track, raw_fx_idx, opt_guid)
+    if phys_idx == nil then
+      publish_cmd_result(seq, false, "FX not found")
+      return
+    end
+    if is_rta_fx(track, phys_idx) then
+      publish_cmd_result(seq, false, "Refused to modify internal RTA helper")
+      return
+    end
+    reaper.Undo_BeginBlock()
+    reaper.TrackFX_Delete(track, phys_idx)
+    reaper.Undo_EndBlock("ReaMix: Remove FX", -1)
+    publish_fx_list(track_idx)
+    publish_cmd_result(seq, true, "")
     return
   end
 
@@ -2885,6 +4483,16 @@ local function loop()
     return
   end
 
+  -- Track recording start cursor for seamless 1-tap Delete & Retake
+  local ps = reaper.GetPlayState() or 0
+  local is_rec_now = (ps & 4) ~= 0
+  if is_rec_now and not was_recording then
+    last_rec_start_pos = reaper.GetCursorPosition() or 0.0
+    was_recording = true
+  elseif not is_rec_now and was_recording then
+    was_recording = false
+  end
+
   local raw_cmd = reaper.GetExtState(SECTION, CMD_KEY)
   if raw_cmd and raw_cmd ~= "" then
     reaper.SetExtState(SECTION, CMD_KEY, "", false)
@@ -2897,10 +4505,21 @@ local function loop()
     pcall(publish_state)
   end
 
+  -- Fast RTA spectrum & GR telemetry while attached + 4.5s inactivity auto-cleanup watchdog
+  if rta_state.active then
+    if (now - rta_state.last_ping) > RTA_WATCHDOG_TIMEOUT_SEC then
+      pcall(detach_rta)
+    elseif (now - rta_state.last_publish) >= RTA_INTERVAL_SEC then
+      rta_state.last_publish = now
+      pcall(publish_rta_data)
+    end
+  end
+
   reaper.defer(loop)
 end
 
 reaper.atexit(function()
+  pcall(detach_rta)
   if reaper.GetExtState(SECTION, INSTANCE_KEY) == INSTANCE_TOKEN then
     reaper.SetExtState(SECTION, STATE_KEY, "{\"status\":\"offline\",\"v\":\"" .. BRIDGE_VERSION .. "\"}", false)
   end

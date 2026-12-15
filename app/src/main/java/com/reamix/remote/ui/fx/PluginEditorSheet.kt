@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.reamix.remote.data.model.BridgeState
+import com.reamix.remote.data.model.DynamicsParam
 import com.reamix.remote.data.model.EqBandMapper
 import com.reamix.remote.data.model.EqFilterType
 import com.reamix.remote.data.model.EqMath
@@ -94,6 +95,8 @@ import com.reamix.remote.data.model.FxParameter
 import com.reamix.remote.data.model.FxPluginInfo
 import com.reamix.remote.data.model.MappedEqBand
 import com.reamix.remote.data.model.ReaperTrack
+import com.reamix.remote.data.model.RtaData
+import com.reamix.remote.data.model.RtaTapPosition
 import com.reamix.remote.data.model.UniversalEqInfo
 import com.reamix.remote.ui.theme.HardwareLedDot
 import com.reamix.remote.ui.theme.ImmersiveWindowEffect
@@ -110,6 +113,7 @@ import kotlin.math.sin
 
 private enum class FxEditorTab {
     EQ_GRAPH,
+    DYNAMICS_VISUALIZER,
     ALL_PARAMS
 }
 
@@ -128,6 +132,16 @@ fun PluginEditorSheet(
     snackbarEvent: Pair<Long, String>?,
     pinnedParamIndices: Set<Int>,
     hapticEnabled: Boolean,
+    rtaData: RtaData? = null,
+    rtaEnabled: Boolean = true,
+    rtaTapPosition: RtaTapPosition = RtaTapPosition.POST,
+    rtaTiltEnabled: Boolean = true,
+    onToggleRta: () -> Unit = {},
+    onToggleRtaPosition: () -> Unit = {},
+    onToggleRtaTilt: () -> Unit = {},
+    onDynamicsParamDragStart: (DynamicsParam) -> Unit = {},
+    onDynamicsParamChange: (DynamicsParam, Double, String) -> Unit = { _, _, _ -> },
+    onDynamicsParamDragEnd: (DynamicsParam, Double, String) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onSnackbarConsumed: () -> Unit,
     onOpenBridgeSetup: () -> Unit,
@@ -165,11 +179,18 @@ fun PluginEditorSheet(
         EqBandMapper.extractBands(fxInfo)
     }
     val hasEqView = fxInfo.hasUnifiedEq || eqBands.isNotEmpty()
+    val hasDynamicsView = !hasEqView && fxInfo.hasDynamicsVisualizer
     val hasCalibratedReaEq = fxInfo.isReaEq && fxInfo.reaEqInfo != null
     val hasUniversalEq = !hasCalibratedReaEq && fxInfo.eqInfo != null
 
-    var activeTab by remember(fxInfo.trackIndex, fxInfo.fxIndex, hasEqView) {
-        mutableStateOf(if (hasEqView) FxEditorTab.EQ_GRAPH else FxEditorTab.ALL_PARAMS)
+    var activeTab by remember(fxInfo.trackIndex, fxInfo.fxIndex, hasEqView, hasDynamicsView) {
+        mutableStateOf(
+            when {
+                hasEqView -> FxEditorTab.EQ_GRAPH
+                hasDynamicsView -> FxEditorTab.DYNAMICS_VISUALIZER
+                else -> FxEditorTab.ALL_PARAMS
+            }
+        )
     }
     var selectedBandIndex by remember(fxInfo.trackIndex, fxInfo.fxIndex) { mutableIntStateOf(0) }
     var maxGainScaleDb by remember(fxInfo.trackIndex, fxInfo.fxIndex) {
@@ -393,7 +414,7 @@ fun PluginEditorSheet(
                         }
                     }
 
-                    if (hasEqView) {
+                    if (hasEqView || hasDynamicsView) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
@@ -401,12 +422,21 @@ fun PluginEditorSheet(
                                 .border(1.dp, StudioColors.Border, RoundedCornerShape(7.dp))
                                 .padding(2.dp)
                         ) {
-                            EditorTabChip(
-                                label = "EQ Graph",
-                                icon = Icons.Default.Equalizer,
-                                selected = activeTab == FxEditorTab.EQ_GRAPH,
-                                onClick = { activeTab = FxEditorTab.EQ_GRAPH }
-                            )
+                            if (hasEqView) {
+                                EditorTabChip(
+                                    label = "EQ Graph",
+                                    icon = Icons.Default.Equalizer,
+                                    selected = activeTab == FxEditorTab.EQ_GRAPH,
+                                    onClick = { activeTab = FxEditorTab.EQ_GRAPH }
+                                )
+                            } else if (hasDynamicsView) {
+                                EditorTabChip(
+                                    label = "Visualizer",
+                                    icon = Icons.Default.Equalizer,
+                                    selected = activeTab == FxEditorTab.DYNAMICS_VISUALIZER,
+                                    onClick = { activeTab = FxEditorTab.DYNAMICS_VISUALIZER }
+                                )
+                            }
                             EditorTabChip(
                                 label = "All Params",
                                 icon = Icons.Default.Tune,
@@ -484,7 +514,7 @@ fun PluginEditorSheet(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Outdated ReaMix_Bridge.lua detected (${bridgeState.version ?: "legacy"}). Update to v2.8 in REAPER for Universal EQ, Plugin Browser, Color Sync & Automation.",
+                            text = "Outdated ReaMix_Bridge.lua detected (${bridgeState.version ?: "legacy"}). Update to v2.10 in REAPER for Accurate 4096-pt RTA, Safe FX Bypass & HD Timeline Waveforms.",
                             color = StudioColors.SoloActive,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -531,6 +561,13 @@ fun PluginEditorSheet(
                             useUniversalEq = hasUniversalEq,
                             isLandscape = isLandscape,
                             hapticEnabled = hapticEnabled,
+                            rtaData = rtaData,
+                            rtaEnabled = rtaEnabled,
+                            rtaTapPosition = rtaTapPosition,
+                            rtaTiltEnabled = rtaTiltEnabled,
+                            onToggleRta = onToggleRta,
+                            onToggleRtaPosition = onToggleRtaPosition,
+                            onToggleRtaTilt = onToggleRtaTilt,
                             onToggleGainScale = {
                                 maxGainScaleDb = EqMath.nextGainScale(maxGainScaleDb)
                             },
@@ -554,6 +591,18 @@ fun PluginEditorSheet(
                             onDeleteUniversalEqBand = onDeleteUniversalEqBand,
                             onResetUniversalEqBand = onResetUniversalEqBand,
                             onSetNamedConfigParm = onSetNamedConfigParm
+                        )
+                    } else if (activeTab == FxEditorTab.DYNAMICS_VISUALIZER && hasDynamicsView && fxInfo.dynamicsInfo != null) {
+                        DynamicsVisualizerContent(
+                            fxKey = fxKey,
+                            dynamics = fxInfo.dynamicsInfo,
+                            rtaData = rtaData,
+                            fallbackPeakDb = track?.meterPeakDb ?: -60f,
+                            isLandscape = isLandscape,
+                            hapticEnabled = hapticEnabled,
+                            onParamDragStart = onDynamicsParamDragStart,
+                            onParamChange = onDynamicsParamChange,
+                            onParamDragEnd = onDynamicsParamDragEnd
                         )
                     } else {
                         UniversalParamsGridContent(
@@ -607,6 +656,13 @@ private fun ParametricEqEditorContent(
     useUniversalEq: Boolean,
     isLandscape: Boolean,
     hapticEnabled: Boolean,
+    rtaData: RtaData?,
+    rtaEnabled: Boolean,
+    rtaTapPosition: RtaTapPosition,
+    rtaTiltEnabled: Boolean,
+    onToggleRta: () -> Unit,
+    onToggleRtaPosition: () -> Unit,
+    onToggleRtaTilt: () -> Unit,
     onToggleGainScale: () -> Unit,
     onSelectBand: (Int) -> Unit,
     onParamDragStart: (Int) -> Unit,
@@ -653,6 +709,13 @@ private fun ParametricEqEditorContent(
             selectedBandIndex = selectedBand?.bandIndex ?: -1,
             maxGainDb = maxGainScaleDb,
             hapticEnabled = hapticEnabled,
+            rtaData = rtaData,
+            rtaEnabled = rtaEnabled,
+            rtaTapPosition = rtaTapPosition,
+            rtaTiltEnabled = rtaTiltEnabled,
+            onToggleRta = onToggleRta,
+            onToggleRtaPosition = onToggleRtaPosition,
+            onToggleRtaTilt = onToggleRtaTilt,
             onToggleGainScale = onToggleGainScale,
             onSelectBand = onSelectBand,
             onBandDragStart = { band ->

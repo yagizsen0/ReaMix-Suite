@@ -12,6 +12,8 @@ import com.reamix.remote.data.model.ConnectionMode
 import com.reamix.remote.data.model.ConnectionProfile
 import com.reamix.remote.data.model.ConnectionStatus
 import com.reamix.remote.data.model.ConnectionTestResult
+import com.reamix.remote.data.model.DynamicsInfo
+import com.reamix.remote.data.model.DynamicsParam
 import com.reamix.remote.data.model.EqBandLockTracker
 import com.reamix.remote.data.model.EqFilterType
 import com.reamix.remote.data.model.EqMath
@@ -30,8 +32,12 @@ import com.reamix.remote.data.model.ReaperMarker
 import com.reamix.remote.data.model.ReaperPollSnapshot
 import com.reamix.remote.data.model.ReaperRegion
 import com.reamix.remote.data.model.ReaperTrack
+import com.reamix.remote.data.model.RecordingStopBehavior
+import com.reamix.remote.data.model.RtaData
+import com.reamix.remote.data.model.RtaTapPosition
 import com.reamix.remote.data.model.StudioColorGenerator
 import com.reamix.remote.data.model.TimelineData
+import com.reamix.remote.data.model.TimelineMediaItem
 import com.reamix.remote.data.model.TrackAutomationMode
 import com.reamix.remote.data.model.TrackFlags
 import com.reamix.remote.data.model.TrackFxItem
@@ -120,12 +126,20 @@ data class MixerUiState(
     val isLoadingTimeline: Boolean = false,
     val scrubPositionOverride: Double? = null,
     val optimisticLoopRange: Pair<Double, Double>? = null,
-    // Plugin (FX) Parameter Editor
+    // Plugin (FX) Parameter Editor & Real-Time Spectrum Analyzer (RTA)
     val activeFxEditor: FxPluginInfo? = null,
     val isLoadingFxEditor: Boolean = false,
     val fxEditorError: String? = null,
     val fxEditorSnackbar: Pair<Long, String>? = null,
     val pinnedFxParams: Map<String, Set<Int>> = emptyMap(),
+    val rtaEnabled: Boolean = true,
+    val rtaTapPosition: RtaTapPosition = RtaTapPosition.POST,
+    val rtaTiltEnabled: Boolean = true,
+    val rtaData: RtaData? = null,
+    // Post-Recording Mobile Review & Live Rec Bar
+    val showRecordingReviewDialog: Boolean = false,
+    val recordingElapsedSeconds: Double = 0.0,
+    val statusToastUndoAction: Boolean = false,
     // Track Recording Inputs (Audio Mono, Audio Stereo, MIDI, None)
     val inputsSnapshot: InputsSnapshot = InputsSnapshot(),
     val isLoadingInputs: Boolean = false,
@@ -216,6 +230,7 @@ private enum class LockedParam {
     PLAYHEAD_SCRUB,
     LOOP_RANGE,
     FX_PARAM,
+    FX_ENABLED,
     AUTOMATION_MODE,
     GLOBAL_AUTOMATION,
     COLOR
@@ -248,6 +263,15 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
     private var pollingJob: Job? = null
     private var secondaryPollingJob: Job? = null
     private var timelinePollingJob: Job? = null
+    private var timelinePeaksJob: Job? = null
+    private var lastTimelineViewStart: Double? = null
+    private var lastTimelineViewEnd: Double? = null
+    private var lastTimelineTargetCols: Int = 360
+    private var rtaPollingJob: Job? = null
+    private var rtaAttachedTrackIndex: Int? = null
+    private var rtaAttachedFxIndex: Int? = null
+    private var rtaAttachedPosition: RtaTapPosition? = null
+    private var recordingStartClockMs: Long? = null
     private var toastClearJob: Job? = null
     private var installedFxSearchJob: Job? = null
     private var addedFxBannerClearJob: Job? = null
@@ -342,6 +366,8 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             timelinePollingJob?.cancel()
             timelinePollingJob = null
+            timelinePeaksJob?.cancel()
+            timelinePeaksJob = null
         }
     }
 
@@ -367,7 +393,12 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         val profile = targetProfile()
         if (profile.cleanHost.isBlank() || !_uiState.value.bridgeState.isOnline) return
         val prevTs = _uiState.value.timelineData?.timestampMs ?: 0L
-        val cmd = BridgeCommandBuilder.getTimeline(nextSeq())
+        val cmd = BridgeCommandBuilder.getTimeline(
+            seqId = nextSeq(),
+            viewStartSec = lastTimelineViewStart,
+            viewEndSec = lastTimelineViewEnd,
+            targetCols = lastTimelineTargetCols
+        )
         if (apiClient.sendBridgeCommand(profile, cmd).isFailure) return
 
         for (attempt in 0 until 4) {
@@ -377,14 +408,118 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                 val now = nowMs()
                 val loopLocked = isLocked(ParamLockKey(0, LockedParam.LOOP_RANGE), now)
                 _uiState.update { current ->
+                    val merged = mergePreservingHigherResPeaks(current.timelineData, parsed)
                     current.copy(
-                        timelineData = parsed,
+                        timelineData = merged,
                         optimisticLoopRange = if (loopLocked) current.optimisticLoopRange else null
                     )
                 }
                 break
             }
         }
+    }
+
+    /**
+     * Viewport-adaptive high-resolution peak refresh called after Timeline zoom/pan settles.
+     * Merges decoded Mono/Stereo bipolar peak slices without clearing or flickering existing waveforms.
+     */
+    fun requestTimelinePeaks(viewStartSec: Double, viewEndSec: Double, targetCols: Int = 360) {
+        val safeStart = viewStartSec.coerceAtLeast(0.0)
+        val safeEnd = viewEndSec.coerceAtLeast(safeStart + 0.05)
+        val safeCols = targetCols.coerceIn(160, 600)
+        lastTimelineViewStart = safeStart
+        lastTimelineViewEnd = safeEnd
+        lastTimelineTargetCols = safeCols
+
+        val state = _uiState.value
+        if (!state.bridgeState.isOnline || !state.bridgeState.isVersionAtLeast("2.10")) return
+        val profile = targetProfile()
+        if (profile.cleanHost.isBlank()) return
+
+        timelinePeaksJob?.cancel()
+        timelinePeaksJob = viewModelScope.launch {
+            val seq = nextSeq()
+            val cmd = BridgeCommandBuilder.getTimelinePeaks(seq, safeStart, safeEnd, safeCols)
+            if (apiClient.sendBridgeCommand(profile, cmd).isFailure) return@launch
+
+            for (attempt in 0 until 5) {
+                delay(if (attempt == 0) 100L else 95L)
+                val snap = apiClient.getBridgeTimelinePeaks(profile).getOrNull() ?: continue
+                if (snap.seqTag == seq || attempt == 4) {
+                    if (snap.slices.isNotEmpty()) {
+                        _uiState.update { current ->
+                            val td = current.timelineData ?: return@update current
+                            val byId = snap.slices.filter { it.itemId.isNotEmpty() }
+                                .associateBy { it.trackIndex to it.itemId }
+                            val byTrack = snap.slices.groupBy { it.trackIndex }
+                            val updatedTracks = td.tracks.map { lane ->
+                                val laneSlices = byTrack[lane.trackIndex]
+                                if (laneSlices.isNullOrEmpty()) {
+                                    lane
+                                } else {
+                                    lane.copy(
+                                        items = lane.items.map { item ->
+                                            val matched = (if (item.itemId.isNotEmpty()) {
+                                                byId[lane.trackIndex to item.itemId]
+                                            } else null) ?: laneSlices.firstOrNull { s ->
+                                                kotlin.math.abs(s.positionSeconds - item.positionSeconds) < 0.01 &&
+                                                    kotlin.math.abs(s.lengthSeconds - item.lengthSeconds) < 0.02
+                                            }
+                                            if (matched != null) {
+                                                item.copy(
+                                                    channelCount = matched.channelCount,
+                                                    gainDb = matched.gainDb ?: item.gainDb,
+                                                    peakWindowStartSeconds = matched.windowStartSeconds,
+                                                    peakWindowEndSeconds = matched.windowEndSeconds,
+                                                    peaksLeft = matched.peaksLeft,
+                                                    peaksRight = matched.peaksRight
+                                                )
+                                            } else item
+                                        }
+                                    )
+                                }
+                            }
+                            current.copy(timelineData = td.copy(tracks = updatedTracks))
+                        }
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private fun mergePreservingHigherResPeaks(
+        existing: TimelineData?,
+        incoming: TimelineData
+    ): TimelineData {
+        if (existing == null) return incoming
+        val existingByTrackAndId = HashMap<Pair<Int, String>, TimelineMediaItem>()
+        existing.tracks.forEach { lane ->
+            lane.items.forEach { item ->
+                if (item.itemId.isNotEmpty() && item.hasBipolarPeaks) {
+                    existingByTrackAndId[lane.trackIndex to item.itemId] = item
+                }
+            }
+        }
+        if (existingByTrackAndId.isEmpty()) return incoming
+        val mergedTracks = incoming.tracks.map { lane ->
+            lane.copy(
+                items = lane.items.map { item ->
+                    val prev = if (item.itemId.isNotEmpty()) existingByTrackAndId[lane.trackIndex to item.itemId] else null
+                    if (prev != null && !item.hasBipolarPeaks) {
+                        item.copy(
+                            channelCount = prev.channelCount,
+                            gainDb = prev.gainDb ?: item.gainDb,
+                            peakWindowStartSeconds = prev.peakWindowStartSeconds,
+                            peakWindowEndSeconds = prev.peakWindowEndSeconds,
+                            peaksLeft = prev.peaksLeft,
+                            peaksRight = prev.peaksRight
+                        )
+                    } else item
+                }
+            )
+        }
+        return incoming.copy(tracks = mergedTracks)
     }
 
     fun onTimelineScrubStart() {
@@ -503,24 +638,31 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openPluginEditor(trackIndex: Int, fxIndex: Int) {
         if (!_uiState.value.bridgeState.isOnline) {
-            showToast("Live plugin parameter editing requires ReaMix_Bridge.lua v2.8.")
+            showToast("Live plugin parameter editing requires ReaMix_Bridge.lua v2.10.")
             openBridgeSetupDialog()
             return
         }
+        stopRtaSession(sendDetach = true)
         eqBandLockTracker.clear()
+        val existingFxItem = _uiState.value.detailFxList.firstOrNull { fx -> fx.index == fxIndex }
+        val knownGuid = existingFxItem?.guid.orEmpty()
         _uiState.update {
             it.copy(
                 isLoadingFxEditor = true,
                 fxEditorError = null,
+                rtaData = null,
                 activeFxEditor = FxPluginInfo(
                     trackIndex = trackIndex,
                     fxIndex = fxIndex,
-                    name = it.detailFxList.firstOrNull { fx -> fx.index == fxIndex }?.name ?: "Loading Plugin..."
+                    name = existingFxItem?.name ?: "Loading Plugin...",
+                    isEnabled = existingFxItem?.isEnabled ?: true,
+                    fxGuid = knownGuid
                 )
             )
         }
         viewModelScope.launch {
-            fetchFxInfoPage(trackIndex = trackIndex, fxIndex = fxIndex, page = 0, append = false)
+            fetchFxInfoPage(trackIndex = trackIndex, fxIndex = fxIndex, page = 0, append = false, fxGuid = knownGuid)
+            maybeStartRtaForActiveEditor()
         }
     }
 
@@ -533,14 +675,222 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closePluginEditor() {
+        stopRtaSession(sendDetach = true)
         eqBandLockTracker.clear()
         _uiState.update {
             it.copy(
                 activeFxEditor = null,
                 isLoadingFxEditor = false,
                 fxEditorError = null,
-                fxEditorSnackbar = null
+                fxEditorSnackbar = null,
+                rtaData = null
             )
+        }
+    }
+
+    // --- Universal Real-Time Spectrum Analyzer (RTA) & GR Telemetry ---
+
+    fun toggleRtaEnabled() {
+        val next = !_uiState.value.rtaEnabled
+        _uiState.update { it.copy(rtaEnabled = next, rtaData = if (!next) null else it.rtaData) }
+        if (next) {
+            maybeStartRtaForActiveEditor()
+        } else {
+            stopRtaSession(sendDetach = true)
+        }
+    }
+
+    fun toggleRtaTapPosition() {
+        val nextPos = _uiState.value.rtaTapPosition.toggle()
+        _uiState.update { it.copy(rtaTapPosition = nextPos) }
+        if (_uiState.value.rtaEnabled) {
+            maybeStartRtaForActiveEditor(forceReattach = true)
+        }
+    }
+
+    fun toggleRtaTilt() {
+        _uiState.update { it.copy(rtaTiltEnabled = !it.rtaTiltEnabled) }
+    }
+
+    private fun maybeStartRtaForActiveEditor(forceReattach: Boolean = false) {
+        val state = _uiState.value
+        val editor = state.activeFxEditor ?: return
+        if (!state.bridgeState.isOnline || !state.bridgeState.isVersionAtLeast("2.9")) return
+        val needsRta = editor.isReaEq || editor.hasUnifiedEq || editor.hasDynamicsVisualizer
+        if (!needsRta) return
+        if (!state.rtaEnabled && !editor.hasDynamicsVisualizer) return
+
+        val desiredPos = if (editor.hasDynamicsVisualizer) RtaTapPosition.PRE else state.rtaTapPosition
+        if (!forceReattach &&
+            rtaPollingJob?.isActive == true &&
+            rtaAttachedTrackIndex == editor.trackIndex &&
+            rtaAttachedFxIndex == editor.fxIndex &&
+            rtaAttachedPosition == desiredPos
+        ) {
+            return
+        }
+
+        rtaPollingJob?.cancel()
+        rtaAttachedTrackIndex = editor.trackIndex
+        rtaAttachedFxIndex = editor.fxIndex
+        rtaAttachedPosition = desiredPos
+
+        rtaPollingJob = viewModelScope.launch {
+            val profile = targetProfile()
+            val attachCmd = BridgeCommandBuilder.rtaAttach(
+                seqId = nextSeq(),
+                trackIndex = editor.trackIndex,
+                targetFxIndex = editor.fxIndex,
+                position = desiredPos,
+                targetGuid = editor.fxGuid
+            )
+            apiClient.sendBridgeCommand(profile, attachCmd)
+            delay(80L)
+
+            var lastPingMs = nowMs()
+            while (isActive && isForeground) {
+                val curState = _uiState.value
+                val activeEd = curState.activeFxEditor
+                if (activeEd == null || activeEd.trackIndex != editor.trackIndex || activeEd.fxIndex != editor.fxIndex) {
+                    break
+                }
+                if (!curState.rtaEnabled && !activeEd.hasDynamicsVisualizer) {
+                    break
+                }
+                val isUsb = curState.effectiveConnectionMode.isUsb
+                val pollInterval = if (isUsb) 33L else 60L
+                val curProfile = curState.effectiveProfile
+
+                val now = nowMs()
+                if (now - lastPingMs >= 2000L) {
+                    lastPingMs = now
+                    apiClient.sendBridgeCommand(curProfile, BridgeCommandBuilder.rtaPing(nextSeq()))
+                }
+
+                apiClient.getBridgeRtaData(curProfile, useUsbTimeouts = isUsb).onSuccess { rta ->
+                    if (rta != null) {
+                        _uiState.update { st ->
+                            if (st.activeFxEditor?.trackIndex == editor.trackIndex &&
+                                st.activeFxEditor.fxIndex == editor.fxIndex
+                            ) {
+                                st.copy(rtaData = rta)
+                            } else st
+                        }
+                    }
+                }
+                delay(pollInterval)
+            }
+        }
+    }
+
+    private fun stopRtaSession(sendDetach: Boolean) {
+        rtaPollingJob?.cancel()
+        rtaPollingJob = null
+        val hadAttach = rtaAttachedTrackIndex != null
+        rtaAttachedTrackIndex = null
+        rtaAttachedFxIndex = null
+        rtaAttachedPosition = null
+        if (sendDetach && hadAttach && _uiState.value.bridgeState.isOnline) {
+            val profile = targetProfile()
+            viewModelScope.launch {
+                apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.rtaDetach(nextSeq()))
+            }
+        }
+    }
+
+    // --- Calibrated Dynamics Parameter Editing (Compressor / Gate / Limiter) ---
+
+    fun onDynamicsParamDragStart(param: DynamicsParam) {
+        val editor = _uiState.value.activeFxEditor ?: return
+        val key = ParamLockKey(editor.trackIndex, LockedParam.FX_PARAM, editor.fxIndex * 10_000 + param.paramIndex)
+        activeDrags[key] = true
+    }
+
+    fun onDynamicsParamChange(param: DynamicsParam, targetValue: Double, optimisticFormatted: String) {
+        val editor = _uiState.value.activeFxEditor ?: return
+        val clamped = targetValue.coerceIn(param.minValue, param.maxValue)
+        val key = ParamLockKey(editor.trackIndex, LockedParam.FX_PARAM, editor.fxIndex * 10_000 + param.paramIndex)
+        activeDrags[key] = true
+
+        updateDynamicsParamOptimistically(param.key, clamped, optimisticFormatted)
+
+        dispatchThrottled(key, throttleMs = currentDragThrottleMs()) {
+            sendDynamicsParamAndReadAck(editor.trackIndex, editor.fxIndex, param, clamped)
+        }
+    }
+
+    fun onDynamicsParamDragEnd(param: DynamicsParam, finalValue: Double, optimisticFormatted: String) {
+        val editor = _uiState.value.activeFxEditor ?: return
+        val clamped = finalValue.coerceIn(param.minValue, param.maxValue)
+        val key = ParamLockKey(editor.trackIndex, LockedParam.FX_PARAM, editor.fxIndex * 10_000 + param.paramIndex)
+
+        updateDynamicsParamOptimistically(param.key, clamped, optimisticFormatted)
+        activeDrags.remove(key)
+        cooldownUntilMs[key] = nowMs() + POST_RELEASE_COOLDOWN_MS
+        trailingThrottleJobs.remove(key)?.cancel()
+
+        viewModelScope.launch {
+            sendDynamicsParamAndReadAck(editor.trackIndex, editor.fxIndex, param, clamped)
+        }
+    }
+
+    private suspend fun sendDynamicsParamAndReadAck(
+        trackIndex: Int,
+        fxIndex: Int,
+        param: DynamicsParam,
+        targetValue: Double
+    ) {
+        val profile = targetProfile()
+        val cmd = BridgeCommandBuilder.setDynamicsParam(
+            seqId = nextSeq(),
+            trackIndex = trackIndex,
+            fxIndex = fxIndex,
+            paramIndex = param.paramIndex,
+            targetValue = targetValue,
+            unit = param.unit,
+            fallbackMin = param.minValue,
+            fallbackMax = param.maxValue
+        )
+        if (apiClient.sendBridgeCommand(profile, cmd).isFailure) return
+
+        delay(45L)
+        val ack = apiClient.getBridgeFxParamAck(profile).getOrNull() ?: return
+        if (ack.trackIndex == trackIndex && ack.fxIndex == fxIndex && ack.paramIndex == param.paramIndex) {
+            val key = ParamLockKey(trackIndex, LockedParam.FX_PARAM, fxIndex * 10_000 + param.paramIndex)
+            val dragging = activeDrags[key] == true
+            _uiState.update { state ->
+                val cur = state.activeFxEditor ?: return@update state
+                val dyn = cur.dynamicsInfo ?: return@update state
+                val existing = dyn.params[param.key] ?: return@update state
+                val updatedMap = dyn.params.toMutableMap()
+                updatedMap[param.key] = existing.copy(
+                    normalizedValue = if (dragging) existing.normalizedValue else ack.normalizedValue,
+                    formattedValue = ack.formattedValue.ifBlank { existing.formattedValue },
+                    physicalValue = if (dragging) existing.physicalValue else (ack.physicalValue ?: existing.physicalValue)
+                )
+                state.copy(activeFxEditor = cur.copy(dynamicsInfo = dyn.copy(params = updatedMap)))
+            }
+        }
+    }
+
+    private fun updateDynamicsParamOptimistically(
+        paramKey: String,
+        targetValue: Double,
+        formatted: String
+    ) {
+        _uiState.update { state ->
+            val cur = state.activeFxEditor ?: return@update state
+            val dyn = cur.dynamicsInfo ?: return@update state
+            val existing = dyn.params[paramKey] ?: return@update state
+            val span = (existing.maxValue - existing.minValue).takeIf { kotlin.math.abs(it) > 1e-6 } ?: 1.0
+            val estNorm = ((targetValue - existing.minValue) / span).toFloat().coerceIn(0f, 1f)
+            val updatedMap = dyn.params.toMutableMap()
+            updatedMap[paramKey] = existing.copy(
+                physicalValue = targetValue,
+                normalizedValue = estNorm,
+                formattedValue = formatted
+            )
+            state.copy(activeFxEditor = cur.copy(dynamicsInfo = dyn.copy(params = updatedMap)))
         }
     }
 
@@ -1121,11 +1471,16 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         trackIndex: Int,
         fxIndex: Int,
         page: Int,
-        append: Boolean
+        append: Boolean,
+        fxGuid: String = ""
     ) {
         val profile = targetProfile()
-        val prevTs = _uiState.value.activeFxEditor?.timestampMs ?: 0L
-        val cmd = BridgeCommandBuilder.getFxInfo(nextSeq(), trackIndex, fxIndex, page, FX_EDITOR_PAGE_SIZE)
+        val prevEditor = _uiState.value.activeFxEditor
+        val prevTs = prevEditor?.timestampMs ?: 0L
+        val resolvedGuid = fxGuid.ifBlank {
+            prevEditor?.takeIf { it.trackIndex == trackIndex && it.fxIndex == fxIndex }?.fxGuid.orEmpty()
+        }
+        val cmd = BridgeCommandBuilder.getFxInfo(nextSeq(), trackIndex, fxIndex, page, FX_EDITOR_PAGE_SIZE, resolvedGuid)
         if (apiClient.sendBridgeCommand(profile, cmd).isFailure) {
             _uiState.update {
                 it.copy(isLoadingFxEditor = false, fxEditorError = "Failed to query plugin parameters.")
@@ -1149,13 +1504,14 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     isLoadingFxEditor = false,
-                    fxEditorError = "Bridge did not respond with plugin info. Make sure ReaMix_Bridge.lua v2.8 is running in REAPER."
+                    fxEditorError = "Bridge did not respond with plugin info. Make sure ReaMix_Bridge.lua v2.10 is running in REAPER."
                 )
             }
             return
         }
 
         val now = nowMs()
+        val enabledLocked = isLocked(ParamLockKey(trackIndex, LockedParam.FX_ENABLED, fxIndex), now)
         _uiState.update { state ->
             val prev = state.activeFxEditor
             if (prev == null || prev.trackIndex != trackIndex || prev.fxIndex != fxIndex) {
@@ -1216,11 +1572,26 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                 incomingEq.copy(bands = mergedEqBands)
             }
 
+            // Anti-jump Dynamics merge: preserve locked dynamics knobs during drag/cooldown
+            val mergedDynamics = loaded.dynamicsInfo?.let { incomingDyn ->
+                val prevParams = prev.dynamicsInfo?.params.orEmpty()
+                val mergedMap = linkedMapOf<String, DynamicsParam>()
+                incomingDyn.params.forEach { (k, incParam) ->
+                    val lockKey = ParamLockKey(trackIndex, LockedParam.FX_PARAM, fxIndex * 10_000 + incParam.paramIndex)
+                    val prevParam = prevParams[k]
+                    mergedMap[k] = if (prevParam != null && isLocked(lockKey, now)) prevParam else incParam
+                }
+                incomingDyn.copy(params = mergedMap)
+            }
+
             state.copy(
                 activeFxEditor = loaded.copy(
+                    isEnabled = if (enabledLocked) prev.isEnabled else loaded.isEnabled,
+                    fxGuid = loaded.fxGuid.ifBlank { prev.fxGuid },
                     parameters = mergedParams,
                     reaEqInfo = mergedReaEq,
-                    eqInfo = mergedEq
+                    eqInfo = mergedEq,
+                    dynamicsInfo = mergedDynamics
                 ),
                 isLoadingFxEditor = false,
                 fxEditorError = loaded.bridgeError
@@ -1360,11 +1731,7 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleActiveFxEnabled() {
         val editor = _uiState.value.activeFxEditor ?: return
-        val nextEnabled = !editor.isEnabled
-        _uiState.update { state ->
-            state.copy(activeFxEditor = state.activeFxEditor?.copy(isEnabled = nextEnabled))
-        }
-        togglePluginEnabled(editor.trackIndex, editor.fxIndex)
+        togglePluginEnabled(editor.trackIndex, editor.fxIndex, editor.fxGuid)
     }
 
     fun togglePinnedFxParam(pluginName: String, paramIndex: Int) {
@@ -1702,13 +2069,18 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showToast(message: String) {
+    fun showToast(message: String, showUndo: Boolean = false, durationMs: Long = 2800L) {
         toastClearJob?.cancel()
-        _uiState.update { it.copy(statusToastMessage = message) }
+        _uiState.update { it.copy(statusToastMessage = message, statusToastUndoAction = showUndo) }
         toastClearJob = viewModelScope.launch {
-            delay(2800L)
-            _uiState.update { it.copy(statusToastMessage = null) }
+            delay(durationMs)
+            _uiState.update { it.copy(statusToastMessage = null, statusToastUndoAction = false) }
         }
+    }
+
+    fun dismissToast() {
+        toastClearJob?.cancel()
+        _uiState.update { it.copy(statusToastMessage = null, statusToastUndoAction = false) }
     }
 
     // --- Channel Detail / Track Inspector Sheet ---
@@ -2000,10 +2372,21 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            val now = nowMs()
             _uiState.update { current ->
                 if (current.detailTrackIndex != idx) current
                 else if (matched != null) {
-                    current.copy(detailFxList = matched, isLoadingFx = false, fxError = null)
+                    val prevByIdx = current.detailFxList.associateBy { it.index }
+                    val mergedList = matched.map { incoming ->
+                        val lockKey = ParamLockKey(idx, LockedParam.FX_ENABLED, incoming.index)
+                        val prev = prevByIdx[incoming.index]
+                        if (prev != null && isLocked(lockKey, now)) {
+                            incoming.copy(isEnabled = prev.isEnabled)
+                        } else {
+                            incoming
+                        }
+                    }
+                    current.copy(detailFxList = mergedList, isLoadingFx = false, fxError = null)
                 } else {
                     current.copy(isLoadingFx = false, fxError = "Bridge did not return FX list yet. Tap Refresh.")
                 }
@@ -2096,27 +2479,114 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun togglePluginEnabled(trackIndex: Int, fxIndex: Int) {
-        if (!_uiState.value.bridgeState.isOnline) return
-        // Optimistic toggle
+    fun togglePluginEnabled(trackIndex: Int, fxIndex: Int, fxGuid: String? = null) {
+        val stateSnap = _uiState.value
+        if (!stateSnap.bridgeState.isOnline) return
+
+        val resolvedGuid = fxGuid?.takeIf { it.isNotBlank() }
+            ?: stateSnap.activeFxEditor
+                ?.takeIf { it.trackIndex == trackIndex && it.fxIndex == fxIndex }
+                ?.fxGuid?.takeIf { it.isNotBlank() }
+            ?: stateSnap.detailFxList.firstOrNull { it.index == fxIndex }?.guid.orEmpty()
+
+        val currentEnabled = stateSnap.activeFxEditor
+            ?.takeIf { it.trackIndex == trackIndex && it.fxIndex == fxIndex }
+            ?.isEnabled
+            ?: stateSnap.detailFxList.firstOrNull { it.index == fxIndex }?.isEnabled
+            ?: true
+        val optimisticEnabled = !currentEnabled
+
+        val lockKey = ParamLockKey(trackIndex, LockedParam.FX_ENABLED, fxIndex)
+        cooldownUntilMs[lockKey] = nowMs() + FX_ENABLED_LOCK_MS
+
+        // Optimistic toggle across BOTH active editor header & Track Inspector FX list
         _uiState.update { state ->
-            state.copy(
-                detailFxList = state.detailFxList.map { fx ->
-                    if (fx.index == fxIndex) fx.copy(isEnabled = !fx.isEnabled) else fx
+            val updatedEditor = state.activeFxEditor?.let { ed ->
+                if (ed.trackIndex == trackIndex && ed.fxIndex == fxIndex) {
+                    ed.copy(isEnabled = optimisticEnabled)
+                } else ed
+            }
+            val updatedList = if (state.detailTrackIndex == trackIndex) {
+                state.detailFxList.map { fx ->
+                    if (fx.index == fxIndex) fx.copy(isEnabled = optimisticEnabled) else fx
                 }
-            )
+            } else {
+                state.detailFxList
+            }
+            state.copy(activeFxEditor = updatedEditor, detailFxList = updatedList)
         }
+
         viewModelScope.launch {
             val profile = targetProfile()
-            val cmd = BridgeCommandBuilder.toggleFx(nextSeq(), trackIndex, fxIndex)
-            apiClient.sendBridgeCommand(profile, cmd)
-            delay(180L)
+            val seq = nextSeq()
+            val cmd = BridgeCommandBuilder.toggleFx(seq, trackIndex, fxIndex, resolvedGuid)
+            if (apiClient.sendBridgeCommand(profile, cmd).isFailure) return@launch
+
+            var confirmed: com.reamix.remote.data.model.BridgeCmdResult? = null
+            for (attempt in 0 until 5) {
+                delay(if (attempt == 0) 80L else 100L)
+                val res = apiClient.getBridgeCmdResult(profile).getOrNull()
+                if (res != null && res.seqTag == seq) {
+                    confirmed = res
+                    break
+                }
+            }
+
+            if (confirmed != null) {
+                if (!confirmed.ok) {
+                    // Revert optimistic toggle if bridge explicitly refused
+                    cooldownUntilMs.remove(lockKey)
+                    val errText = confirmed.errorMessage.ifBlank { "Unable to toggle plugin bypass." }
+                    _uiState.update { state ->
+                        val revertedEditor = state.activeFxEditor?.let { ed ->
+                            if (ed.trackIndex == trackIndex && ed.fxIndex == fxIndex) {
+                                ed.copy(isEnabled = currentEnabled)
+                            } else ed
+                        }
+                        val revertedList = if (state.detailTrackIndex == trackIndex) {
+                            state.detailFxList.map { fx ->
+                                if (fx.index == fxIndex) fx.copy(isEnabled = currentEnabled) else fx
+                            }
+                        } else state.detailFxList
+                        state.copy(activeFxEditor = revertedEditor, detailFxList = revertedList)
+                    }
+                    postFxEditorSnackbar(errText)
+                    return@launch
+                }
+
+                val truth = confirmed.confirmedEnabled
+                if (truth != null) {
+                    cooldownUntilMs[lockKey] = nowMs() + FX_ENABLED_LOCK_MS
+                    _uiState.update { state ->
+                        val syncedEditor = state.activeFxEditor?.let { ed ->
+                            if (ed.trackIndex == trackIndex && ed.fxIndex == fxIndex) {
+                                ed.copy(
+                                    isEnabled = truth,
+                                    fxGuid = confirmed.fxGuid?.takeIf { it.isNotBlank() } ?: ed.fxGuid
+                                )
+                            } else ed
+                        }
+                        val syncedList = if (state.detailTrackIndex == trackIndex) {
+                            state.detailFxList.map { fx ->
+                                if (fx.index == fxIndex) {
+                                    fx.copy(
+                                        isEnabled = truth,
+                                        guid = confirmed.fxGuid?.takeIf { it.isNotBlank() } ?: fx.guid
+                                    )
+                                } else fx
+                            }
+                        } else state.detailFxList
+                        state.copy(activeFxEditor = syncedEditor, detailFxList = syncedList)
+                    }
+                }
+            }
             fetchFxListWithoutSendingListCmd(trackIndex)
         }
     }
 
     fun removePluginFromTrack(trackIndex: Int, fxIndex: Int) {
         if (!_uiState.value.bridgeState.isOnline) return
+        val knownGuid = _uiState.value.detailFxList.firstOrNull { it.index == fxIndex }?.guid.orEmpty()
         // Optimistic removal
         _uiState.update { state ->
             state.copy(
@@ -2127,7 +2597,7 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val profile = targetProfile()
-            val cmd = BridgeCommandBuilder.removeFx(nextSeq(), trackIndex, fxIndex)
+            val cmd = BridgeCommandBuilder.removeFx(nextSeq(), trackIndex, fxIndex, knownGuid)
             apiClient.sendBridgeCommand(profile, cmd)
             delay(200L)
             fetchFxListWithoutSendingListCmd(trackIndex)
@@ -2137,9 +2607,22 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun fetchFxListWithoutSendingListCmd(trackIndex: Int) {
         val parsed = apiClient.getBridgeFxList(targetProfile()).getOrNull()
         if (parsed != null && parsed.first == trackIndex) {
+            val now = nowMs()
             _uiState.update { current ->
                 if (current.detailTrackIndex != trackIndex) current
-                else current.copy(detailFxList = parsed.second, isLoadingFx = false, fxError = null)
+                else {
+                    val prevByIdx = current.detailFxList.associateBy { it.index }
+                    val mergedList = parsed.second.map { incoming ->
+                        val lockKey = ParamLockKey(trackIndex, LockedParam.FX_ENABLED, incoming.index)
+                        val prev = prevByIdx[incoming.index]
+                        if (prev != null && isLocked(lockKey, now)) {
+                            incoming.copy(isEnabled = prev.isEnabled)
+                        } else {
+                            incoming
+                        }
+                    }
+                    current.copy(detailFxList = mergedList, isLoadingFx = false, fxError = null)
+                }
             }
         }
     }
@@ -2162,13 +2645,30 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Markers & Regions Navigation ---
+    // --- Markers & Regions Navigation & Full CRUD (v2.9 Bridge) ---
 
     fun refreshMarkersAndRegions() {
         viewModelScope.launch {
-            apiClient.getMarkersAndRegions(targetProfile()).onSuccess { snapshot ->
-                _uiState.update {
-                    it.copy(markers = snapshot.markers, regions = snapshot.regions)
+            val profile = targetProfile()
+            val bridge = _uiState.value.bridgeState
+            if (bridge.isOnline && bridge.isVersionAtLeast("2.9")) {
+                val seq = nextSeq()
+                if (apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.getMarkers(seq)).isSuccess) {
+                    for (attempt in 0 until 3) {
+                        delay(if (attempt == 0) 110L else 90L)
+                        val parsed = apiClient.getBridgeMarkers(profile).getOrNull()
+                        if (parsed != null) {
+                            _uiState.update {
+                                it.copy(markers = parsed.markers, regions = parsed.regions)
+                            }
+                            return@launch
+                        }
+                    }
+                }
+            }
+            apiClient.getMarkersAndRegions(profile).onSuccess { snapshot ->
+                _uiState.update { current ->
+                    mergeWebRcMarkersWithBridgeMeta(current, snapshot.markers, snapshot.regions)
                 }
             }
         }
@@ -2193,6 +2693,11 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addMarkerAtPlayhead() {
+        val bridge = _uiState.value.bridgeState
+        if (bridge.isOnline && bridge.isVersionAtLeast("2.9")) {
+            addMarkerWithDetails(positionSeconds = null, name = "", hexColorOrDefault = "DEFAULT")
+            return
+        }
         viewModelScope.launch {
             val profile = targetProfile()
             apiClient.addMarkerAtPlayhead(profile).onSuccess {
@@ -2201,6 +2706,194 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("Marker added at playhead.")
             }
         }
+    }
+
+    fun addMarkerWithDetails(
+        positionSeconds: Double?,
+        name: String,
+        hexColorOrDefault: String = "DEFAULT"
+    ) {
+        val bridge = _uiState.value.bridgeState
+        if (!bridge.isOnline || !bridge.isVersionAtLeast("2.9")) {
+            if (positionSeconds == null && name.isBlank()) {
+                addMarkerAtPlayhead()
+            } else {
+                showToast("Named & colored markers require ReaMix_Bridge.lua v2.9.")
+                openBridgeSetupDialog()
+            }
+            return
+        }
+        viewModelScope.launch {
+            val profile = targetProfile()
+            val seq = nextSeq()
+            val cmd = BridgeCommandBuilder.addMarker(seq, positionSeconds, name, hexColorOrDefault)
+            if (apiClient.sendBridgeCommand(profile, cmd).isFailure) {
+                showToast("Failed to add marker.")
+                return@launch
+            }
+            delay(140L)
+            apiClient.getBridgeMarkers(profile).getOrNull()?.let { snap ->
+                _uiState.update { it.copy(markers = snap.markers, regions = snap.regions) }
+            }
+            val label = name.trim().ifEmpty { "Marker" }
+            showToast("Added $label.")
+        }
+    }
+
+    fun addRegionFromLoop(name: String, hexColorOrDefault: String = "DEFAULT") {
+        val bridge = _uiState.value.bridgeState
+        if (!bridge.isOnline || !bridge.isVersionAtLeast("2.9")) {
+            showToast("Creating regions requires ReaMix_Bridge.lua v2.9.")
+            openBridgeSetupDialog()
+            return
+        }
+        val state = _uiState.value
+        val loop = state.optimisticLoopRange ?: state.timelineData?.takeIf { it.hasLoopRange }?.let {
+            it.loopStartSeconds to it.loopEndSeconds
+        }
+        if (loop == null || loop.second <= loop.first + 0.01) {
+            showToast("Set a loop/time selection first to create a region.")
+            return
+        }
+        viewModelScope.launch {
+            val profile = targetProfile()
+            val seq = nextSeq()
+            val cmd = BridgeCommandBuilder.addRegion(seq, loop.first, loop.second, name, hexColorOrDefault)
+            if (apiClient.sendBridgeCommand(profile, cmd).isFailure) {
+                showToast("Failed to add region.")
+                return@launch
+            }
+            delay(140L)
+            apiClient.getBridgeMarkers(profile).getOrNull()?.let { snap ->
+                _uiState.update { it.copy(markers = snap.markers, regions = snap.regions) }
+            }
+            val label = name.trim().ifEmpty { "Region" }
+            showToast("Added $label.")
+        }
+    }
+
+    fun editMarkerOrRegion(
+        enumIndex: Int,
+        isRegion: Boolean,
+        id: Int,
+        startSec: Double,
+        endSec: Double,
+        newName: String,
+        hexColorOrDefault: String = "KEEP"
+    ) {
+        val bridge = _uiState.value.bridgeState
+        if (!bridge.isOnline || !bridge.isVersionAtLeast("2.9")) {
+            showToast("Editing markers/regions requires ReaMix_Bridge.lua v2.9.")
+            openBridgeSetupDialog()
+            return
+        }
+        viewModelScope.launch {
+            val profile = targetProfile()
+            var resolvedEnum = enumIndex
+            if (resolvedEnum < 0) {
+                // Fetch fresh Bridge markers to resolve exact enumIndex
+                val fetchSeq = nextSeq()
+                apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.getMarkers(fetchSeq))
+                delay(120L)
+                val fresh = apiClient.getBridgeMarkers(profile).getOrNull()
+                resolvedEnum = if (isRegion) {
+                    fresh?.regions?.firstOrNull { it.id == id && kotlin.math.abs(it.startSeconds - startSec) < 0.05 }?.enumIndex ?: -1
+                } else {
+                    fresh?.markers?.firstOrNull { it.id == id && kotlin.math.abs(it.positionSeconds - startSec) < 0.05 }?.enumIndex ?: -1
+                }
+            }
+            if (resolvedEnum < 0) {
+                showToast("Could not resolve marker index. Refresh and try again.")
+                return@launch
+            }
+            val seq = nextSeq()
+            val cmd = BridgeCommandBuilder.editMarker(
+                seqId = seq,
+                enumIndex = resolvedEnum,
+                isRegion = isRegion,
+                id = id,
+                startSec = startSec,
+                endSec = endSec,
+                newName = newName,
+                hexColorOrDefault = hexColorOrDefault
+            )
+            if (apiClient.sendBridgeCommand(profile, cmd).isFailure) {
+                showToast("Failed to update ${if (isRegion) "region" else "marker"}.")
+                return@launch
+            }
+            delay(140L)
+            apiClient.getBridgeMarkers(profile).getOrNull()?.let { snap ->
+                _uiState.update { it.copy(markers = snap.markers, regions = snap.regions) }
+            }
+            showToast("Updated ${newName.trim().ifEmpty { if (isRegion) "Region #$id" else "Marker #$id" }}.")
+        }
+    }
+
+    fun deleteMarkerOrRegion(
+        enumIndex: Int,
+        isRegion: Boolean,
+        id: Int,
+        positionSeconds: Double,
+        displayName: String
+    ) {
+        val bridge = _uiState.value.bridgeState
+        if (!bridge.isOnline || !bridge.isVersionAtLeast("2.9")) {
+            showToast("Deleting markers/regions requires ReaMix_Bridge.lua v2.9.")
+            openBridgeSetupDialog()
+            return
+        }
+        viewModelScope.launch {
+            val profile = targetProfile()
+            var resolvedEnum = enumIndex
+            if (resolvedEnum < 0) {
+                apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.getMarkers(nextSeq()))
+                delay(120L)
+                val fresh = apiClient.getBridgeMarkers(profile).getOrNull()
+                resolvedEnum = if (isRegion) {
+                    fresh?.regions?.firstOrNull { it.id == id && kotlin.math.abs(it.startSeconds - positionSeconds) < 0.05 }?.enumIndex ?: -1
+                } else {
+                    fresh?.markers?.firstOrNull { it.id == id && kotlin.math.abs(it.positionSeconds - positionSeconds) < 0.05 }?.enumIndex ?: -1
+                }
+            }
+            if (resolvedEnum < 0) {
+                showToast("Could not resolve marker index to delete.")
+                return@launch
+            }
+            val seq = nextSeq()
+            if (apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.deleteMarker(seq, resolvedEnum)).isFailure) {
+                showToast("Failed to delete $displayName.")
+                return@launch
+            }
+            delay(140L)
+            apiClient.getBridgeMarkers(profile).getOrNull()?.let { snap ->
+                _uiState.update { it.copy(markers = snap.markers, regions = snap.regions) }
+            }
+            showToast("Deleted $displayName", showUndo = true, durationMs = 5500L)
+        }
+    }
+
+    private fun mergeWebRcMarkersWithBridgeMeta(
+        current: MixerUiState,
+        incomingMarkers: List<ReaperMarker>,
+        incomingRegions: List<ReaperRegion>
+    ): MixerUiState {
+        val mergedMarkers = incomingMarkers.map { inc ->
+            val prev = current.markers.firstOrNull {
+                it.id == inc.id && kotlin.math.abs(it.positionSeconds - inc.positionSeconds) < 0.05
+            }
+            if (prev != null && prev.enumIndex >= 0) {
+                inc.copy(enumIndex = prev.enumIndex, colorArgb = prev.colorArgb ?: inc.colorArgb)
+            } else inc
+        }
+        val mergedRegions = incomingRegions.map { inc ->
+            val prev = current.regions.firstOrNull {
+                it.id == inc.id && kotlin.math.abs(it.startSeconds - inc.startSeconds) < 0.05
+            }
+            if (prev != null && prev.enumIndex >= 0) {
+                inc.copy(enumIndex = prev.enumIndex, colorArgb = prev.colorArgb ?: inc.colorArgb)
+            } else inc
+        }
+        return current.copy(markers = mergedMarkers, regions = mergedRegions)
     }
 
     // --- Tempo (BPM) Control ---
@@ -2665,13 +3358,106 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         }
     ) { apiClient.pause(it) }
 
-    fun stop() = sendTransportAction(
-        optimistic = { it.copy(playState = PlayState.STOPPED) }
-    ) { apiClient.stop(it) }
+    fun stop() {
+        val state = _uiState.value
+        val isRec = state.transport.playState == PlayState.RECORDING ||
+            state.transport.playState == PlayState.RECORD_PAUSED
+        if (!isRec) {
+            sendTransportAction(optimistic = { it.copy(playState = PlayState.STOPPED) }) {
+                apiClient.stop(it)
+            }
+            return
+        }
 
-    fun record() = sendTransportAction(
-        optimistic = { it.copy(playState = PlayState.RECORDING) }
-    ) { apiClient.record(it) }
+        when (state.settings.recordingStopBehavior) {
+            RecordingStopBehavior.ASK_ON_PHONE -> {
+                // Pause silently (1008) so REAPER freezes WITHOUT opening PC's Save/Delete dialog
+                if (state.transport.playState == PlayState.RECORDING) {
+                    sendTransportAction(optimistic = { it.copy(playState = PlayState.RECORD_PAUSED) }) {
+                        apiClient.pause(it)
+                    }
+                }
+                _uiState.update { it.copy(showRecordingReviewDialog = true) }
+            }
+            RecordingStopBehavior.AUTO_SAVE -> {
+                saveRecordingTake(showUndoSnackbar = true)
+            }
+            RecordingStopBehavior.REAPER_DEFAULT -> {
+                recordingStartClockMs = null
+                _uiState.update { it.copy(showRecordingReviewDialog = false, recordingElapsedSeconds = 0.0) }
+                sendTransportAction(optimistic = { it.copy(playState = PlayState.STOPPED) }) {
+                    apiClient.stop(it)
+                }
+            }
+        }
+    }
+
+    fun saveRecordingTake(showUndoSnackbar: Boolean = false) {
+        recordingStartClockMs = null
+        _uiState.update { it.copy(showRecordingReviewDialog = false, recordingElapsedSeconds = 0.0) }
+        sendTransportAction(optimistic = { it.copy(playState = PlayState.STOPPED) }) {
+            apiClient.stopAndSaveAllRecording(it)
+        }
+        if (showUndoSnackbar) {
+            showToast("Recording saved", showUndo = true, durationMs = 6000L)
+        } else {
+            showToast("Take saved.")
+        }
+    }
+
+    fun discardRecordingTake() {
+        recordingStartClockMs = null
+        _uiState.update { it.copy(showRecordingReviewDialog = false, recordingElapsedSeconds = 0.0) }
+        sendTransportAction(optimistic = { it.copy(playState = PlayState.STOPPED) }) {
+            apiClient.stopAndDeleteAllRecording(it)
+        }
+        showToast("Take discarded.")
+    }
+
+    fun retakeRecording() {
+        recordingStartClockMs = nowMs()
+        _uiState.update { it.copy(showRecordingReviewDialog = false, recordingElapsedSeconds = 0.0) }
+        val bridge = _uiState.value.bridgeState
+        val profile = targetProfile()
+        viewModelScope.launch {
+            if (bridge.isOnline && bridge.isVersionAtLeast("2.9")) {
+                apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.stopRecRetake(nextSeq()))
+            } else {
+                apiClient.stopAndDeleteAllRecording(profile)
+                delay(120L)
+                apiClient.record(profile)
+            }
+            showToast("Retaking from start position.")
+        }
+    }
+
+    fun resumeRecording() {
+        _uiState.update { it.copy(showRecordingReviewDialog = false) }
+        if (_uiState.value.transport.playState == PlayState.RECORD_PAUSED) {
+            sendTransportAction(optimistic = { it.copy(playState = PlayState.RECORDING) }) {
+                apiClient.pause(it)
+            }
+        }
+    }
+
+    fun dismissRecordingReviewDialog() {
+        _uiState.update { it.copy(showRecordingReviewDialog = false) }
+    }
+
+    fun updateRecordingStopBehavior(behavior: RecordingStopBehavior) {
+        viewModelScope.launch {
+            preferencesRepository.updateSettings { it.copy(recordingStopBehavior = behavior) }
+        }
+    }
+
+    fun record() {
+        if (recordingStartClockMs == null) {
+            recordingStartClockMs = nowMs()
+        }
+        sendTransportAction(
+            optimistic = { it.copy(playState = PlayState.RECORDING) }
+        ) { apiClient.record(it) }
+    }
 
     fun toggleRepeat() = sendTransportAction(
         optimistic = { it.copy(isRepeatEnabled = !it.isRepeatEnabled) }
@@ -3125,10 +3911,7 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                 if (state.connectionStatus == ConnectionStatus.CONNECTED && profile.cleanHost.isNotBlank()) {
                     apiClient.pollSecondaryState(profile).onSuccess { (markersRegions, bridge) ->
                         _uiState.update { current ->
-                            current.copy(
-                                markers = markersRegions.markers,
-                                regions = markersRegions.regions
-                            )
+                            mergeWebRcMarkersWithBridgeMeta(current, markersRegions.markers, markersRegions.regions)
                         }
                         applyBridgeState(bridge)
                     }
@@ -3293,12 +4076,28 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } ?: current.transport
 
+            val isRecActive = mergedTransport.playState == PlayState.RECORDING
+            val isRecPaused = mergedTransport.playState == PlayState.RECORD_PAUSED
+            val nextElapsed = when {
+                isRecActive -> {
+                    val startMs = recordingStartClockMs ?: now.also { recordingStartClockMs = it }
+                    ((now - startMs).coerceAtLeast(0L)) / 1000.0
+                }
+                isRecPaused -> current.recordingElapsedSeconds
+                else -> {
+                    recordingStartClockMs = null
+                    0.0
+                }
+            }
+
             current.copy(
                 connectionStatus = ConnectionStatus.CONNECTED,
                 connectionMessage = null,
                 liveLatencyMs = rttMs,
                 tracks = mergedTracks,
-                transport = mergedTransport
+                transport = mergedTransport,
+                recordingElapsedSeconds = nextElapsed,
+                showRecordingReviewDialog = if (!isRecActive && !isRecPaused) false else current.showRecordingReviewDialog
             )
         }
     }
@@ -3354,9 +4153,11 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        stopRtaSession(sendDetach = true)
         pollingJob?.cancel()
         secondaryPollingJob?.cancel()
         timelinePollingJob?.cancel()
+        timelinePeaksJob?.cancel()
         toastClearJob?.cancel()
         installedFxSearchJob?.cancel()
         addedFxBannerClearJob?.cancel()
@@ -3368,6 +4169,7 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         const val USB_COMMAND_THROTTLE_MS = 20L
         const val SCRUB_THROTTLE_MS = 50L
         const val POST_RELEASE_COOLDOWN_MS = 250L
+        const val FX_ENABLED_LOCK_MS = 450L
         const val EQ_POST_RELEASE_COOLDOWN_MS = 500L
         const val COLOR_LOCK_COOLDOWN_MS = 700L
         const val AUTOMATION_LOCK_COOLDOWN_MS = 1600L

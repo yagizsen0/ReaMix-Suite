@@ -4,6 +4,136 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 
+enum class TimelineMediaType {
+    AUDIO,
+    MIDI,
+    UNKNOWN
+}
+
+/**
+ * Single MIDI note bar preview inside a timeline clip (coordinates normalized to [0..1] within the item).
+ */
+data class TimelineMidiNote(
+    val startNorm: Float,
+    val endNorm: Float,
+    val pitch: Int
+)
+
+/**
+ * Decoded bipolar waveform peak pairs (`maxPeaks[c]` >= `minPeaks[c]`, each in `[-1.0, +1.0]`)
+ * for a single audio channel (Left or Right).
+ */
+data class BipolarChannelPeaks(
+    val maxPeaks: FloatArray,
+    val minPeaks: FloatArray
+) {
+    val columnCount: Int get() = minOf(maxPeaks.size, minPeaks.size)
+    val isNotEmpty: Boolean get() = columnCount > 0
+}
+
+/**
+ * Compact waveform decoders matching ReaMix_Bridge.lua v2.10:
+ * - High-res 6-bit bipolar alphabet (`A-Z a-z 0-9 - _`, 2 chars per column: `max`, `min`)
+ * - Legacy base-36 envelope (`0`..`Z` -> 0.0..1.0)
+ */
+object TimelineWaveformDecoder {
+    val EMPTY_WAVEFORM = FloatArray(0)
+    val EMPTY_BIPOLAR = BipolarChannelPeaks(FloatArray(0), FloatArray(0))
+
+    const val BIPOLAR_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+    private val CHAR_TO_INDEX: IntArray = IntArray(128) { -1 }.apply {
+        for (i in BIPOLAR_ALPHABET.indices) {
+            this[BIPOLAR_ALPHABET[i].code] = i
+        }
+    }
+
+    fun decodeBipolar6BitChar(ch: Char): Float {
+        val code = ch.code
+        val q = if (code in 0..127) CHAR_TO_INDEX[code] else -1
+        if (q < 0 || q == 32) return 0f
+        if (q == 0) return -1f
+        if (q == 63) return 1f
+        return ((q - 31.5f) / 31.5f).coerceIn(-1f, 1f)
+    }
+
+    fun encodeBipolar6BitValue(v: Float): Char {
+        val clamped = if (v.isNaN()) 0f else v.coerceIn(-1f, 1f)
+        val q = kotlin.math.floor((clamped + 1.0f) * 31.5f + 0.5f).toInt().coerceIn(0, 63)
+        return BIPOLAR_ALPHABET[q]
+    }
+
+    fun encodeBipolar6Bit(maxPeaks: FloatArray, minPeaks: FloatArray): String {
+        val cols = minOf(maxPeaks.size, minPeaks.size)
+        if (cols <= 0) return ""
+        val sb = StringBuilder(cols * 2)
+        for (c in 0 until cols) {
+            sb.append(encodeBipolar6BitValue(maxPeaks[c]))
+            sb.append(encodeBipolar6BitValue(minPeaks[c]))
+        }
+        return sb.toString()
+    }
+
+    fun decodeBipolar6Bit(encoded: String?): BipolarChannelPeaks {
+        if (encoded.isNullOrEmpty() || encoded.length < 2) return EMPTY_BIPOLAR
+        val cols = encoded.length / 2
+        val maxArr = FloatArray(cols)
+        val minArr = FloatArray(cols)
+        for (c in 0 until cols) {
+            val rawMax = decodeBipolar6BitChar(encoded[c * 2])
+            val rawMin = decodeBipolar6BitChar(encoded[c * 2 + 1])
+            if (rawMax >= rawMin) {
+                maxArr[c] = rawMax
+                minArr[c] = rawMin
+            } else {
+                maxArr[c] = rawMin
+                minArr[c] = rawMax
+            }
+        }
+        return BipolarChannelPeaks(maxPeaks = maxArr, minPeaks = minArr)
+    }
+
+    fun decodeBase36Waveform(encoded: String?): FloatArray {
+        if (encoded.isNullOrEmpty()) return EMPTY_WAVEFORM
+        val out = FloatArray(encoded.length)
+        for (i in encoded.indices) {
+            val ch = encoded[i]
+            val q = when (ch) {
+                in '0'..'9' -> ch - '0'
+                in 'A'..'Z' -> (ch - 'A') + 10
+                in 'a'..'z' -> (ch - 'a') + 10
+                else -> 0
+            }
+            out[i] = (q / 35f).coerceIn(0f, 1f)
+        }
+        return out
+    }
+}
+
+/**
+ * Viewport-adaptive high-resolution bipolar peak slice returned by `GET_TIMELINE_PEAKS`.
+ */
+data class TimelinePeakSlice(
+    val trackIndex: Int,
+    val itemId: String,
+    val positionSeconds: Double,
+    val lengthSeconds: Double,
+    val channelCount: Int = 1,
+    val windowStartSeconds: Double,
+    val windowEndSeconds: Double,
+    val gainDb: Double? = null,
+    val peaksLeft: BipolarChannelPeaks,
+    val peaksRight: BipolarChannelPeaks? = null
+)
+
+data class TimelinePeaksSnapshot(
+    val timestampMs: Long = 0L,
+    val seqTag: Long = 0L,
+    val viewStartSeconds: Double = 0.0,
+    val viewEndSeconds: Double = 0.0,
+    val slices: List<TimelinePeakSlice> = emptyList()
+)
+
 /**
  * Single media item (audio/MIDI clip) on a REAPER track lane.
  */
@@ -12,9 +142,23 @@ data class TimelineMediaItem(
     val lengthSeconds: Double,
     val isMuted: Boolean = false,
     val colorArgb: Long? = null,
-    val name: String = ""
+    val name: String = "",
+    val mediaType: TimelineMediaType = TimelineMediaType.UNKNOWN,
+    val waveformB36: String = "",
+    val waveformAmplitudes: FloatArray = TimelineWaveformDecoder.EMPTY_WAVEFORM,
+    val midiPitchMin: Int = 48,
+    val midiPitchMax: Int = 72,
+    val midiNotes: List<TimelineMidiNote> = emptyList(),
+    val itemId: String = "",
+    val channelCount: Int = 1,
+    val gainDb: Double? = null,
+    val peakWindowStartSeconds: Double = positionSeconds,
+    val peakWindowEndSeconds: Double = positionSeconds + lengthSeconds.coerceAtLeast(0.0),
+    val peaksLeft: BipolarChannelPeaks? = null,
+    val peaksRight: BipolarChannelPeaks? = null
 ) {
     val endSeconds: Double get() = positionSeconds + lengthSeconds.coerceAtLeast(0.0)
+    val hasBipolarPeaks: Boolean get() = peaksLeft != null && peaksLeft.isNotEmpty
 }
 
 /**
@@ -446,6 +590,264 @@ data class InstalledFxPage(
 )
 
 /**
+ * Real-time RTA spectrum tap placement relative to the active FX plugin.
+ */
+enum class RtaTapPosition(val wire: String, val label: String) {
+    PRE("pre", "PRE"),
+    POST("post", "POST");
+
+    fun toggle(): RtaTapPosition = if (this == POST) PRE else POST
+
+    companion object {
+        fun fromWire(value: String?): RtaTapPosition =
+            if (value?.trim()?.equals("pre", ignoreCase = true) == true) PRE else POST
+    }
+}
+
+/**
+ * Pure user-index & GUID FX resolver mirroring ReaMix_Bridge.lua v2.10:
+ * guarantees temporary `ReaMix_RTA.jsfx` instances NEVER shift user plugin indices
+ * and NEVER become the target of bypass/delete operations.
+ */
+object FxIndexResolver {
+    data class PhysicalFxSlot(
+        val physicalIndex: Int,
+        val name: String,
+        val guid: String,
+        val isEnabled: Boolean = true
+    )
+
+    fun isRtaFx(name: String, guid: String = "", trackedRtaGuid: String? = null): Boolean {
+        if (!trackedRtaGuid.isNullOrEmpty() && guid == trackedRtaGuid) return true
+        val low = name.lowercase(Locale.US)
+        return low.contains("reamix_rta") || low.contains("reamix rta")
+    }
+
+    fun visibleUserSlots(
+        physicalChain: List<PhysicalFxSlot>,
+        trackedRtaGuid: String? = null
+    ): List<TrackFxItem> {
+        val out = mutableListOf<TrackFxItem>()
+        var visibleIdx = 0
+        for (slot in physicalChain) {
+            if (!isRtaFx(slot.name, slot.guid, trackedRtaGuid)) {
+                out.add(
+                    TrackFxItem(
+                        index = visibleIdx,
+                        name = slot.name,
+                        isEnabled = slot.isEnabled,
+                        guid = slot.guid
+                    )
+                )
+                visibleIdx++
+            }
+        }
+        return out
+    }
+
+    fun resolvePhysicalIndex(
+        physicalChain: List<PhysicalFxSlot>,
+        userFxIndex: Int,
+        optionalGuid: String? = null,
+        trackedRtaGuid: String? = null
+    ): Int? {
+        if (!optionalGuid.isNullOrBlank() && optionalGuid != "-") {
+            val byGuid = physicalChain.firstOrNull { it.guid == optionalGuid }
+            if (byGuid != null) {
+                return if (isRtaFx(byGuid.name, byGuid.guid, trackedRtaGuid)) null else byGuid.physicalIndex
+            }
+        }
+        if (userFxIndex < 0) return null
+        var visible = 0
+        for (slot in physicalChain) {
+            if (!isRtaFx(slot.name, slot.guid, trackedRtaGuid)) {
+                if (visible == userFxIndex) return slot.physicalIndex
+                visible++
+            }
+        }
+        return null
+    }
+}
+
+/**
+ * Pure RTA frequency alignment, independent dBFS Y-axis mapping, and +3 dB/oct analyzer tilt math.
+ */
+object RtaMath {
+    const val DEFAULT_F_MIN_HZ = 20.0
+    const val DEFAULT_F_MAX_HZ = 20_000.0
+    const val DEFAULT_MIN_DBFS = -90f
+    const val DEFAULT_MAX_DBFS = 0f
+    const val DEFAULT_TILT_DB_PER_OCT = 3.0
+
+    fun binCenterFreqHz(
+        binIndex: Int,
+        binCount: Int = 64,
+        fMinHz: Double = DEFAULT_F_MIN_HZ,
+        fMaxHz: Double = DEFAULT_F_MAX_HZ
+    ): Double {
+        val denom = (binCount - 1).coerceAtLeast(1).toDouble()
+        val frac = (binIndex.toDouble() / denom).coerceIn(0.0, 1.0)
+        return fMinHz * Math.pow(fMaxHz / fMinHz, frac)
+    }
+
+    fun applyTiltDb(
+        rawDb: Float,
+        freqHz: Double,
+        tiltDbPerOctave: Double = DEFAULT_TILT_DB_PER_OCT
+    ): Float {
+        if (tiltDbPerOctave == 0.0 || freqHz <= 0.0) return rawDb
+        val octavesFrom1k = kotlin.math.ln(freqHz / 1000.0) / kotlin.math.ln(2.0)
+        return (rawDb + (tiltDbPerOctave * octavesFrom1k).toFloat())
+    }
+
+    fun dbfsToNormalizedY(
+        db: Float,
+        minDbfs: Float = DEFAULT_MIN_DBFS,
+        maxDbfs: Float = DEFAULT_MAX_DBFS
+    ): Float {
+        val span = (maxDbfs - minDbfs).coerceAtLeast(1f)
+        val normFromBottom = ((db - minDbfs) / span).coerceIn(0f, 1f)
+        return (1f - normFromBottom).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * 64-band log-spaced real-time spectrum + level/GR telemetry streamed from `ReaMix_RTA.jsfx` v2.10 via `gmem`.
+ */
+data class RtaData(
+    val timestampMs: Long = 0L,
+    val trackIndex: Int = 0,
+    val position: RtaTapPosition = RtaTapPosition.POST,
+    val binsDb: FloatArray = FloatArray(64) { -96f },
+    val peakDb: Float = -96f,
+    val rmsDb: Float = -96f,
+    val gainReductionDb: Float = 0f,
+    val heartbeat: Long = 0L,
+    val freqMinHz: Double = RtaMath.DEFAULT_F_MIN_HZ,
+    val freqMaxHz: Double = RtaMath.DEFAULT_F_MAX_HZ,
+    val sampleRate: Int = 48_000
+)
+
+/**
+ * Core dynamics processor category detected by ReaMix_Bridge.lua v2.9.
+ */
+enum class DynamicsKind(val displayName: String) {
+    COMPRESSOR("Compressor"),
+    GATE("Gate / Expander"),
+    LIMITER("Limiter");
+
+    companion object {
+        fun fromWire(value: String?): DynamicsKind? = when (value?.trim()?.lowercase(Locale.US)) {
+            "compressor", "comp" -> COMPRESSOR
+            "gate", "expander" -> GATE
+            "limiter", "maximizer" -> LIMITER
+            else -> null
+        }
+    }
+}
+
+/**
+ * Single calibrated dynamics control parameter mapped by ReaMix_Bridge.lua v2.9.
+ */
+data class DynamicsParam(
+    val key: String,
+    val paramIndex: Int,
+    val name: String,
+    val normalizedValue: Float,
+    val formattedValue: String,
+    val physicalValue: Double,
+    val minValue: Double,
+    val maxValue: Double,
+    val unit: String
+)
+
+/**
+ * Structured dynamics descriptor exported inside `GET_FX_INFO` for Compressors, Gates, and Limiters.
+ */
+data class DynamicsInfo(
+    val kind: DynamicsKind,
+    val hasNativeGr: Boolean = false,
+    val gainReductionDb: Double = 0.0,
+    val params: Map<String, DynamicsParam> = emptyMap()
+) {
+    val threshold: DynamicsParam? get() = params["threshold"]
+    val ratio: DynamicsParam? get() = params["ratio"]
+    val attack: DynamicsParam? get() = params["attack"]
+    val release: DynamicsParam? get() = params["release"]
+    val knee: DynamicsParam? get() = params["knee"]
+    val makeup: DynamicsParam? get() = params["makeup"]
+    val wet: DynamicsParam? get() = params["wet"]
+    val rms: DynamicsParam? get() = params["rms"]
+    val peakReduction: DynamicsParam? get() = params["peakReduction"]
+    val hysteresis: DynamicsParam? get() = params["hysteresis"]
+    val hold: DynamicsParam? get() = params["hold"]
+    val ceiling: DynamicsParam? get() = params["ceiling"]
+    val lookahead: DynamicsParam? get() = params["lookahead"]
+    val highPass: DynamicsParam? get() = params["highPass"]
+    val lowPass: DynamicsParam? get() = params["lowPass"]
+}
+
+/**
+ * Pure transfer-function math for real-time Compressor, Gate, and Limiter graphs (-60..0 dB).
+ */
+object DynamicsMath {
+    /**
+     * Standard soft-knee downward compressor transfer function (Input dB -> Output dB, before makeup).
+     */
+    fun compressorOutputDb(
+        inputDb: Double,
+        thresholdDb: Double,
+        ratio: Double,
+        kneeDb: Double = 0.0,
+        makeupDb: Double = 0.0
+    ): Double {
+        val safeRatio = ratio.coerceAtLeast(1.0)
+        val safeKnee = kneeDb.coerceAtLeast(0.0)
+        val diff = inputDb - thresholdDb
+        val compressed = when {
+            safeKnee <= 0.001 -> {
+                if (diff <= 0.0) inputDb else thresholdDb + diff / safeRatio
+            }
+            2.0 * diff < -safeKnee -> inputDb
+            2.0 * diff > safeKnee -> thresholdDb + diff / safeRatio
+            else -> {
+                val x = diff + safeKnee / 2.0
+                inputDb + ((1.0 / safeRatio) - 1.0) * (x * x) / (2.0 * safeKnee)
+            }
+        }
+        return compressed + makeupDb
+    }
+
+    /**
+     * Downward gate / expander transfer function (Input dB -> Output dB).
+     */
+    fun gateOutputDb(
+        inputDb: Double,
+        thresholdDb: Double,
+        ratio: Double = 8.0,
+        rangeDb: Double = -48.0
+    ): Double {
+        if (inputDb >= thresholdDb) return inputDb
+        val below = thresholdDb - inputDb
+        val attenuated = inputDb - below * (ratio.coerceAtLeast(1.0) - 1.0)
+        return attenuated.coerceAtLeast((inputDb + rangeDb).coerceAtLeast(-60.0))
+    }
+
+    /**
+     * Brickwall limiter transfer function (Input dB -> Output dB).
+     */
+    fun limiterOutputDb(
+        inputDb: Double,
+        thresholdDb: Double,
+        ceilingDb: Double
+    ): Double {
+        val drive = (ceilingDb - thresholdDb).coerceAtLeast(0.0)
+        val boosted = inputDb + drive
+        return boosted.coerceAtMost(ceilingDb)
+    }
+}
+
+/**
  * Live plugin state & paginated parameters returned by `GET_FX_INFO`.
  */
 data class FxPluginInfo(
@@ -453,6 +855,7 @@ data class FxPluginInfo(
     val fxIndex: Int,
     val name: String,
     val isEnabled: Boolean = true,
+    val fxGuid: String = "",
     val presetName: String = "",
     val totalParamCount: Int = 0,
     val page: Int = 0,
@@ -462,6 +865,7 @@ data class FxPluginInfo(
     val reaEqBands: List<ReaEqBandConfig> = emptyList(),
     val reaEqInfo: ReaEqInfo? = null,
     val eqInfo: UniversalEqInfo? = null,
+    val dynamicsInfo: DynamicsInfo? = null,
     val timestampMs: Long = 0L,
     val seqTag: Long = 0L,
     val bridgeError: String? = null
@@ -472,12 +876,15 @@ data class FxPluginInfo(
     val hasUnifiedEq: Boolean
         get() = eqInfo != null
 
+    val hasDynamicsVisualizer: Boolean
+        get() = dynamicsInfo != null
+
     val hasMorePages: Boolean
         get() = parameters.size < totalParamCount
 }
 
 /**
- * Real-time parameter feedback acknowledgment returned by `SET_FX_PARAM`.
+ * Real-time parameter feedback acknowledgment returned by `SET_FX_PARAM` and `SET_DYN_PARAM`.
  */
 data class FxParamAck(
     val trackIndex: Int,
@@ -486,7 +893,8 @@ data class FxParamAck(
     val normalizedValue: Float,
     val formattedValue: String,
     val timestampMs: Long = 0L,
-    val seqTag: Long = 0L
+    val seqTag: Long = 0L,
+    val physicalValue: Double? = null
 )
 
 /**
@@ -522,7 +930,9 @@ data class BridgeCmdResult(
     val timestampMs: Long = 0L,
     val addedFxIndex: Int? = null,
     val addedFxName: String? = null,
-    val addedSlot: Int? = null
+    val addedSlot: Int? = null,
+    val confirmedEnabled: Boolean? = null,
+    val fxGuid: String? = null
 )
 
 /**
