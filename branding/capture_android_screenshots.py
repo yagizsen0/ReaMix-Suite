@@ -944,7 +944,7 @@ def render_android_reaeq() -> QImage:
     p.setPen(QPen(QColor(255, 255, 255, 16), 1.2))
     p.drawLine(QPointF(gx + 14, gy + 2.5), QPointF(gx + gw - 14, gy + 2.5))
 
-    lp, rp, tp, bp = gx + 54, gx + gw - 24, gy + 24, gy + gh - 34
+    lp, rp, tp, bp = gx + 54, gx + gw - 42, gy + 24, gy + gh - 34
     plot_w, plot_h = rp - lp, bp - tp
 
     def freq_to_x(hz: float) -> float:
@@ -953,6 +953,10 @@ def render_android_reaeq() -> QImage:
     def db_to_y(db: float) -> float:
         clamped = max(-12.0, min(12.0, db))
         return tp + ((12.0 - clamped) / 24.0) * plot_h
+
+    def dbfs_to_y(dbfs: float) -> float:
+        clamped = max(-90.0, min(0.0, dbfs))
+        return bp - ((clamped + 90.0) / 90.0) * plot_h
 
     # Warm CRT Graticule Grid + Warm Amber 0 dB Unity Reference Line
     for db in (12, 9, 6, 3, 0, -3, -6, -9, -12):
@@ -968,6 +972,13 @@ def render_android_reaeq() -> QImage:
             lbl = f"+{db}" if db > 0 else f"{db}"
             p.drawText(QRectF(gx + 4, yy - 9, 44, 18), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, lbl)
 
+    # Right-edge independent RTA dBFS scale markings (0, -30, -60, -90)
+    for dbfs in (0, -30, -60, -90):
+        ry = dbfs_to_y(float(dbfs))
+        p.setPen(QColor(212, 168, 86, 190))
+        p.setFont(font(8, False, True))
+        p.drawText(QRectF(rp + 5, ry - 8, 34, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{dbfs}")
+
     for hz, flbl in [
         (20, "20"), (50, "50"), (100, "100"), (200, "200"), (300, "300"),
         (500, "500"), (1000, "1k"), (2000, "2k"), (3000, "3k"),
@@ -980,6 +991,56 @@ def render_android_reaeq() -> QImage:
         p.setPen(TXT_SEC)
         p.setFont(font(9, False, True))
         p.drawText(QRectF(xx - 20, bp + 6, 40, 20), Qt.AlignmentFlag.AlignCenter, flbl)
+
+    # 2.5. Universal 4096-pt 64-band Real-Time Spectrum Analyzer (RTA) with +3 dB/oct Tilt & Peak Hold
+    rta_trace = QPainterPath()
+    rta_fill = QPainterPath()
+    rta_peak = QPainterPath()
+    rta_pts: list[tuple[float, float, float]] = []
+    for bi in range(64):
+        bhz = 20.0 * (1000.0 ** (bi / 63.0))
+        # Realistic studio vocal + mix spectrum shape (fundamental ~180Hz, presence ~2.8kHz, air ~9kHz)
+        base_dbfs = -44.0 - 2.6 * math.log2(max(bhz, 20.0) / 200.0)
+        vocal_body = 14.0 * math.exp(-((math.log2(bhz / 210.0)) ** 2) / 0.55)
+        low_cut_roll = -26.0 * (1.0 / (1.0 + (bhz / 72.0) ** 3.2))
+        presence = 15.5 * math.exp(-((math.log2(bhz / 2850.0)) ** 2) / 0.65)
+        air = 10.5 * math.exp(-((math.log2(bhz / 9200.0)) ** 2) / 0.85)
+        ripple = 2.8 * math.sin(bi * 0.92) + 1.9 * math.cos(bi * 1.75)
+        raw_db = base_dbfs + vocal_body + low_cut_roll + presence + air + ripple
+        tilted_db = raw_db + 3.0 * math.log2(bhz / 1000.0)
+        peak_db = tilted_db + 4.8 + 1.6 * abs(math.sin(bi * 0.6))
+        rta_pts.append((freq_to_x(bhz), dbfs_to_y(tilted_db), dbfs_to_y(peak_db)))
+
+    for idx_r, (rx, ry, rpy) in enumerate(rta_pts):
+        if idx_r == 0:
+            rta_trace.moveTo(rx, ry)
+            rta_fill.moveTo(rx, bp)
+            rta_fill.lineTo(rx, ry)
+            rta_peak.moveTo(rx, rpy)
+        else:
+            px_r, py_r, ppy_r = rta_pts[idx_r - 1]
+            rta_trace.quadTo(px_r, py_r, (px_r + rx) * 0.5, (py_r + ry) * 0.5)
+            rta_fill.quadTo(px_r, py_r, (px_r + rx) * 0.5, (py_r + ry) * 0.5)
+            rta_peak.quadTo(px_r, ppy_r, (px_r + rx) * 0.5, (ppy_r + rpy) * 0.5)
+    last_rx, last_ry, last_rpy = rta_pts[-1]
+    rta_trace.lineTo(last_rx, last_ry)
+    rta_fill.lineTo(last_rx, last_ry)
+    rta_fill.lineTo(last_rx, bp)
+    rta_fill.closeSubpath()
+    rta_peak.lineTo(last_rx, last_rpy)
+
+    rta_grad = QLinearGradient(0, tp, 0, bp)
+    rta_grad.setColorAt(0.0, QColor(41, 182, 246, 74))
+    rta_grad.setColorAt(0.6, QColor(41, 182, 246, 26))
+    rta_grad.setColorAt(1.0, QColor(41, 182, 246, 4))
+    p.setBrush(QBrush(rta_grad))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawPath(rta_fill)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(QColor(41, 182, 246, 98), 1.3))
+    p.drawPath(rta_peak)
+    p.setPen(QPen(QColor(41, 182, 246, 195), 2.0))
+    p.drawPath(rta_trace)
 
     bands = [
         (0, "HP", 85.0, 0.0, 1.40, "#29B6F6", True),
@@ -1064,16 +1125,28 @@ def render_android_reaeq() -> QImage:
         p.setFont(font(11, True, True))
         p.drawText(QRectF(cx - rad, cy - rad, rad * 2, rad * 2), Qt.AlignmentFlag.AlignCenter, str(bidx + 1))
 
-    # Top-right Warm Amber ±12 dB Scale Pill + Smoked-Glass Floating Live Readout
-    draw_recessed_glass(p, QRectF(gx + gw - 96, gy + 12, 80, 30), 5.0, BORDER, 1.2)
+    # Top-right Rack Toggle Pills (RTA ON, POST, +3dB/o, ±12 dB) + Smoked-Glass Floating Live Readout
+    pills_eq = [
+        ("RTA ON", CYAN, True, 76),
+        ("POST", TXT_PRI, False, 58),
+        ("+3dB/o", LED_AMBER, True, 74),
+        ("±12 dB", LED_AMBER, False, 76),
+    ]
+    px_eq = gx + gw - 16
+    for plbl, pcol, active_pill, pw in reversed(pills_eq):
+        px_eq -= pw
+        bg_p = QColor(pcol.red(), pcol.green(), pcol.blue(), 42) if active_pill else QColor("#1A1E25")
+        bdr_p = QColor(pcol.red(), pcol.green(), pcol.blue(), 185) if active_pill else BORDER
+        draw_rounded_box(p, QRectF(px_eq, gy + 12, pw, 28), 5.0, bg_p, bdr_p, 1.2)
+        p.setPen(pcol)
+        p.setFont(font(9, True, True))
+        p.drawText(QRectF(px_eq, gy + 12, pw, 28), Qt.AlignmentFlag.AlignCenter, plbl)
+        px_eq -= 7
+
+    draw_recessed_glass(p, QRectF(W / 2 - 245, gy + 12, 430, 30), 6.0, QColor(255, 183, 77, 175), 1.3)
     p.setPen(LED_AMBER)
     p.setFont(font(10, True, True))
-    p.drawText(QRectF(gx + gw - 96, gy + 12, 80, 30), Qt.AlignmentFlag.AlignCenter, "±12 dB")
-
-    draw_recessed_glass(p, QRectF(W / 2 - 220, gy + 12, 440, 32), 6.0, QColor(255, 183, 77, 175), 1.3)
-    p.setPen(LED_AMBER)
-    p.setFont(font(11, True, True))
-    p.drawText(QRectF(W / 2 - 220, gy + 12, 440, 32), Qt.AlignmentFlag.AlignCenter, "BAND 3  •  2.85 kHz  •  +4.2 dB  •  1.25 oct")
+    p.drawText(QRectF(W / 2 - 245, gy + 12, 430, 30), Qt.AlignmentFlag.AlignCenter, "BAND 3  •  2.85 kHz  •  +4.2 dB  •  1.25 oct")
 
     # 4. Backlit Band Selector Rack Keys + Pinned "+ ADD" Key
     cy_row = 500.0
@@ -1274,16 +1347,16 @@ def render_android_timeline() -> QImage:
         p.drawText(QRectF(mx + 4, tl_y + 48, 56, 18), Qt.AlignmentFlag.AlignVCenter, f"M{m_id} {m_name}")
 
     lanes = [
-        (1, "Lead Vocal", "#E53935", False, False, [(16, 30, "Vox_Verse1_Take4.wav", False), (48, 32, "Vox_Chorus1_Main.wav", False), (84, 26, "Vox_Bridge_Comp.wav", False)]),
-        (2, "Drums Kit", "#FB8C00", False, False, [(0, 16, "Drums_Intro.wav", False), (16, 64, "Drums_MainGroove.wav", False), (80, 52, "Drums_BridgeOut.wav", False)]),
-        (3, "Bass DI", "#00ACC1", False, True, [(16, 64, "Bass_P_Track03.wav", False), (80, 32, "Bass_Bridge.wav", False)]),
-        (4, "Elec Gtr L", "#1E88E5", False, False, [(48, 32, "GtrL_Chorus_Amp.wav", False), (80, 32, "GtrL_Bridge_Clean.wav", False), (112, 22, "GtrL_Outro.wav", False)]),
-        (5, "Elec Gtr R", "#3949AB", False, False, [(48, 32, "GtrR_Chorus_Amp.wav", False), (80, 32, "GtrR_Bridge_Muted.wav", True)]),
-        (6, "Synth Pad", "#8E24AA", True, False, [(0, 48, "Prophet_IntroPad.mid", False), (80, 54, "Prophet_Finale.mid", False)]),
+        (1, "Lead Vocal", "#E53935", False, False, 1, [(16, 30, "Vox_Verse1_Take4.wav", False, "+2.5 dB"), (48, 32, "Vox_Chorus1_Main.wav", False, ""), (84, 26, "Vox_Bridge_Comp.wav", False, "")]),
+        (2, "Drums Kit", "#FB8C00", False, False, 2, [(0, 16, "Drums_Intro.wav", False, ""), (16, 64, "Drums_MainGroove.wav", False, "+1.2 dB"), (80, 52, "Drums_BridgeOut.wav", False, "")]),
+        (3, "Bass DI", "#00ACC1", False, True, 1, [(16, 64, "Bass_P_Track03.wav", False, ""), (80, 32, "Bass_Bridge.wav", False, "")]),
+        (4, "Elec Gtr L", "#1E88E5", False, False, 2, [(48, 32, "GtrL_Chorus_Amp.wav", False, ""), (80, 32, "GtrL_Bridge_Clean.wav", False, ""), (112, 22, "GtrL_Outro.wav", False, "")]),
+        (5, "Elec Gtr R", "#3949AB", False, False, 2, [(48, 32, "GtrR_Chorus_Amp.wav", False, ""), (80, 32, "GtrR_Bridge_Muted.wav", True, "")]),
+        (6, "Synth Pad", "#8E24AA", True, False, 0, [(0, 48, "Prophet_IntroPad.mid", False, ""), (80, 54, "Prophet_Finale.mid", False, "")]),
     ]
     lane_h = (tl_h - ruler_h) / len(lanes)
 
-    for li, (t_idx, t_name, t_col, is_m, is_s, clips) in enumerate(lanes):
+    for li, (t_idx, t_name, t_col, is_m, is_s, ch_mode, clips) in enumerate(lanes):
         ly = tl_y + ruler_h + li * lane_h
         col = QColor(t_col)
 
@@ -1311,26 +1384,80 @@ def render_android_timeline() -> QImage:
         p.setPen(QPen(QColor(52, 57, 66, 140), 1.0))
         p.drawLine(QPointF(tl_x, ly + lane_h), QPointF(tl_x + tl_w, ly + lane_h))
 
-        for c_start, c_len, c_name, c_muted in clips:
+        for c_start, c_len, c_name, c_muted, gain_tag in clips:
             cx1, cx2 = sec_to_x(c_start), sec_to_x(c_start + c_len)
-            clip_rect = QRectF(cx1 + 2, ly + 8, max(20.0, cx2 - cx1 - 4), lane_h - 16)
-            fill_col = QColor(col.red(), col.green(), col.blue(), 62 if c_muted else 132)
-            draw_rounded_box(p, clip_rect, 6, fill_col, col if not c_muted else TXT_MUT, 1.3)
+            clip_rect = QRectF(cx1 + 2, ly + 6, max(20.0, cx2 - cx1 - 4), lane_h - 12)
+            hdr_h = 20.0
+            body_top = clip_rect.top() + hdr_h
+            body_h = max(8.0, clip_rect.height() - hdr_h - 2.0)
 
-            mid_y = clip_rect.center().y() + 6
-            p.setPen(QPen(QColor(230, 226, 216, 55 if c_muted else 120), 1.3))
-            wx = clip_rect.left() + 8
-            k = 0
-            while wx < clip_rect.right() - 8:
-                amp = (math.sin(k * 0.7 + li) * 0.5 + 0.5) * (clip_rect.height() * 0.28)
-                p.drawLine(QPointF(wx, mid_y - amp), QPointF(wx, mid_y + amp))
-                wx += 5
-                k += 1
+            fill_col = QColor(col.red(), col.green(), col.blue(), 44 if c_muted else 88)
+            draw_rounded_box(p, clip_rect, 6, fill_col, col if not c_muted else TXT_MUT, 1.3)
+            # Dark clip header bar + colored top trim
+            draw_rounded_box(p, QRectF(clip_rect.left() + 1, clip_rect.top() + 1, clip_rect.width() - 2, hdr_h), 5, QColor(12, 15, 20, 175 if c_muted else 210))
+            draw_rounded_box(p, QRectF(clip_rect.left() + 1, clip_rect.top() + 1, clip_rect.width() - 2, 3.0), 1.5, col if not c_muted else TXT_MUT)
+
+            wave_col = QColor(168, 176, 188, 95) if c_muted else QColor(
+                min(255, int(224 * 0.78 + col.red() * 0.22)),
+                min(255, int(232 * 0.78 + col.green() * 0.22)),
+                min(255, int(244 * 0.78 + col.blue() * 0.22)),
+                238,
+            )
+
+            p.save()
+            body_clip = QPainterPath()
+            body_clip.addRect(QRectF(clip_rect.left() + 2, body_top, clip_rect.width() - 4, body_h))
+            p.setClipPath(body_clip)
+
+            if ch_mode == 0:
+                # MIDI Note Preview Bars
+                note_col = QColor(240, 244, 248, 110 if c_muted else 225)
+                for ni in range(18):
+                    nx = clip_rect.left() + 6 + (ni / 18.0) * (clip_rect.width() - 16)
+                    nw = max(8.0, (clip_rect.width() / 22.0) * (0.7 if ni % 3 else 1.2))
+                    pitch_frac = ((ni * 5 + li * 3) % 11) / 11.0
+                    ny = body_top + 3 + (1.0 - pitch_frac) * (body_h - 10)
+                    draw_rounded_box(p, QRectF(nx, ny, nw, 5.5), 1.5, note_col, col, 0.7)
+            else:
+                # Crisp REAPER-Style High-Res Bipolar Mono or Stacked Stereo L/R Waveforms
+                def draw_bipolar_wave_lane(lane_y: float, lane_height: float, seed_off: float) -> None:
+                    mid_y = lane_y + lane_height * 0.5
+                    half_h = lane_height * 0.45
+                    p.setPen(QPen(QColor(255, 255, 255, 42 if not c_muted else 20), 0.8))
+                    p.drawLine(QPointF(clip_rect.left() + 2, mid_y), QPointF(clip_rect.right() - 2, mid_y))
+                    p.setPen(QPen(wave_col, 1.35))
+                    wx = clip_rect.left() + 3.0
+                    k = 0
+                    while wx < clip_rect.right() - 3.0:
+                        # Realistic transient + envelope modulation (drums have sharp spikes, vocals swell)
+                        env = 0.32 + 0.68 * abs(math.sin(k * 0.08 + li * 1.3 + seed_off))
+                        transient = 1.0 if (li == 1 and k % 9 == 0) else (0.72 + 0.28 * math.sin(k * 0.53 + seed_off))
+                        pos_pk = min(1.0, env * transient * (0.65 + 0.35 * abs(math.sin(k * 0.91 + seed_off))))
+                        neg_pk = min(1.0, env * transient * (0.58 + 0.42 * abs(math.cos(k * 0.77 + seed_off * 1.4))))
+                        p.drawLine(QPointF(wx, mid_y - pos_pk * half_h), QPointF(wx, mid_y + neg_pk * half_h))
+                        wx += 1.6
+                        k += 1
+
+                if ch_mode == 2:
+                    half_b = body_h * 0.5
+                    draw_bipolar_wave_lane(body_top, half_b - 0.5, 0.0)
+                    draw_bipolar_wave_lane(body_top + half_b + 0.5, half_b - 0.5, 1.7)
+                    p.setPen(QPen(QColor(0, 0, 0, 120), 0.9))
+                    p.drawLine(QPointF(clip_rect.left() + 2, body_top + half_b), QPointF(clip_rect.right() - 2, body_top + half_b))
+                else:
+                    draw_bipolar_wave_lane(body_top, body_h, 0.4)
+
+            p.restore()
 
             p.setPen(TXT_MUT if c_muted else QColor("#F7F4EC"))
-            p.setFont(font(9, True))
+            p.setFont(font(8, True))
             tag = f"[M] {c_name}" if c_muted else c_name
-            p.drawText(QRectF(clip_rect.left() + 8, clip_rect.top() + 3, clip_rect.width() - 14, 18), Qt.AlignmentFlag.AlignVCenter, tag)
+            if gain_tag:
+                tag = f"{tag} [{gain_tag}]"
+            p.drawText(QRectF(clip_rect.left() + 7, clip_rect.top() + 3, clip_rect.width() - 42, 16), Qt.AlignmentFlag.AlignVCenter, tag)
+            p.setPen(TXT_SEC)
+            p.setFont(font(7, True, True))
+            p.drawText(QRectF(clip_rect.right() - 36, clip_rect.top() + 3, 30, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "MIDI" if ch_mode == 0 else "WAV")
 
     # Active Cyan Loop Selection Overlay (48s..80s)
     lx1, lx2 = sec_to_x(48), sec_to_x(80)
@@ -1565,6 +1692,239 @@ def render_android_inputs_qr() -> QImage:
     return img
 
 
+def render_android_dynamics() -> QImage:
+    """Renders the v2.2.1 Graphical Dynamics Visualizer (Compressor oscilloscope + transfer curve + GR meter + knobs)."""
+    W, H = 1440, 810
+    img = QImage(W, H, QImage.Format.Format_ARGB32)
+    img.fill(BG)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    # 1. 19-Inch Outboard Rack Faceplate Header
+    draw_brushed_metal(p, QRectF(18, 14, W - 36, 66), 9.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    draw_hex_screw(p, 30, 26, 4.2)
+    draw_hex_screw(p, 30, 68, 4.2)
+    draw_hex_screw(p, W - 30, 26, 4.2)
+    draw_hex_screw(p, W - 30, 68, 4.2)
+
+    p.setBrush(QBrush(AMBER))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawEllipse(QPointF(54, 47), 7.5, 7.5)
+    p.setPen(LED_AMBER)
+    p.setFont(font(10, True, True))
+    p.drawText(QRectF(72, 20, 560, 18), Qt.AlignmentFlag.AlignVCenter, "TRACK #2 DRUMS BUS  •  OUTBOARD DYNAMICS FX 2")
+    p.setPen(TXT_PRI)
+    p.setFont(font(15, True))
+    p.drawText(QRectF(72, 40, 560, 28), Qt.AlignmentFlag.AlignVCenter, "VST: ReaComp (Cockos)  —  Bus Compressor")
+
+    draw_recessed_glass(p, QRectF(W - 236, 26, 92, 42), 6.0, GREEN, 1.4)
+    draw_led_dot(p, W - 214, 47, 5.0, GREEN, True)
+    p.setPen(GREEN)
+    p.setFont(font(11, True, True))
+    p.drawText(QRectF(W - 200, 26, 52, 42), Qt.AlignmentFlag.AlignVCenter, "ACTIVE")
+    draw_brushed_metal(p, QRectF(W - 134, 26, 48, 42), 6.0, CHASSIS_HI, ELEV, STRIP)
+    p.setPen(CYAN)
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(W - 134, 26, 48, 42), Qt.AlignmentFlag.AlignCenter, "SYNC")
+    draw_brushed_metal(p, QRectF(W - 78, 26, 36, 42), 6.0, CHASSIS_HI, ELEV, STRIP)
+    p.setPen(TXT_PRI)
+    p.setFont(font(14, True))
+    p.drawText(QRectF(W - 78, 26, 36, 42), Qt.AlignmentFlag.AlignCenter, "×")
+
+    # 2. Preset Strip + VISUALIZER | ALL PARAMS Switcher
+    draw_recessed_glass(p, QRectF(18, 90, 620, 42), 7.0, BORDER, 1.2)
+    p.setPen(LED_AMBER)
+    p.setFont(font(11, True, True))
+    p.drawText(QRectF(40, 90, 576, 42), Qt.AlignmentFlag.AlignCenter, "PRESET: SSL Punchy Drum Bus (4:1)")
+
+    draw_recessed_glass(p, QRectF(654, 90, 310, 42), 7.0, BORDER, 1.2)
+    draw_backlit_btn(p, QRectF(659, 95, 148, 32), "VISUALIZER", True, LED_AMBER, 10)
+    draw_backlit_btn(p, QRectF(811, 95, 148, 32), "ALL PARAMS", False, CYAN, 10)
+
+    draw_recessed_glass(p, QRectF(980, 90, W - 998, 42), 7.0, QColor(255, 183, 77, 155), 1.2)
+    p.setPen(LED_AMBER)
+    p.setFont(font(11, True, True))
+    p.drawText(QRectF(980, 90, W - 998, 42), Qt.AlignmentFlag.AlignCenter, "COMPRESSOR  •  GR: -5.4 dB  •  IN: -11.2 dB")
+
+    # 3. Main Visualizer Deck: Left Scrolling Oscilloscope + Middle Transfer Curve + Right 16-Seg GR Meter
+    deck_y, deck_h = 146.0, 356.0
+    osc_rect = QRectF(18, deck_y, 820, deck_h)
+    curve_rect = QRectF(852, deck_y, 444, deck_h)
+    gr_rect = QRectF(1310, deck_y, 112, deck_h)
+
+    # 3A. Scrolling Input + Gain Reduction Oscilloscope with Draggable Threshold Line
+    draw_recessed_glass(p, osc_rect, 10.0, BORDER, 1.6)
+    ol, or_, ot, ob = osc_rect.left() + 48, osc_rect.right() - 18, osc_rect.top() + 28, osc_rect.bottom() - 22
+    ow, oh = or_ - ol, ob - ot
+
+    def dyn_db_y(db: float) -> float:
+        return ot + ((0.0 - max(-60.0, min(0.0, db))) / 60.0) * oh
+
+    for db in (0, -12, -24, -36, -48, -60):
+        yy = dyn_db_y(float(db))
+        p.setPen(QPen(QColor(139, 107, 63, 45), 1.0))
+        p.drawLine(QPointF(ol, yy), QPointF(or_, yy))
+        p.setPen(TXT_SEC)
+        p.setFont(font(8, False, True))
+        p.drawText(QRectF(osc_rect.left() + 4, yy - 8, 38, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{db}")
+
+    # Input envelope history (teal/cyan) & Gain Reduction drop-down history (amber/red from top)
+    in_fill = QPainterPath()
+    gr_fill = QPainterPath()
+    gr_trace = QPainterPath()
+    n_pts = 110
+    thresh_db = -18.0
+    for i in range(n_pts):
+        xx = ol + (i / (n_pts - 1)) * ow
+        # Realistic drum hits crossing -18 dB threshold
+        beat = abs(math.sin(i * 0.24)) ** 3.0
+        in_db = -36.0 + 28.0 * beat + 4.0 * math.sin(i * 0.7)
+        gr_db = -max(0.0, (in_db - thresh_db) * 0.72)
+        iy = dyn_db_y(in_db)
+        gy_ = dyn_db_y(gr_db)
+        if i == 0:
+            in_fill.moveTo(xx, ob)
+            in_fill.lineTo(xx, iy)
+            gr_fill.moveTo(xx, ot)
+            gr_fill.lineTo(xx, gy_)
+            gr_trace.moveTo(xx, gy_)
+        else:
+            in_fill.lineTo(xx, iy)
+            gr_fill.lineTo(xx, gy_)
+            gr_trace.lineTo(xx, gy_)
+    in_fill.lineTo(or_, ob)
+    in_fill.closeSubpath()
+    gr_fill.lineTo(or_, ot)
+    gr_fill.closeSubpath()
+
+    p.setBrush(QBrush(QColor(41, 182, 246, 54)))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawPath(in_fill)
+    p.setBrush(QBrush(QColor(255, 179, 0, 72)))
+    p.drawPath(gr_fill)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(AMBER, 2.2))
+    p.drawPath(gr_trace)
+
+    # Draggable Horizontal Threshold Line at -18.0 dB
+    ty = dyn_db_y(thresh_db)
+    p.setPen(QPen(CRIMSON, 2.0, Qt.PenStyle.DashLine))
+    p.drawLine(QPointF(ol, ty), QPointF(or_, ty))
+    draw_rounded_box(p, QRectF(or_ - 134, ty - 13, 128, 26), 5.0, QColor(255, 23, 68, 225), QColor("#FF8A80"), 1.2)
+    p.setPen(QColor("#FFFFFF"))
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(or_ - 134, ty - 13, 128, 26), Qt.AlignmentFlag.AlignCenter, "THRESH -18.0 dB")
+
+    p.setPen(TXT_SEC)
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(ol, osc_rect.top() + 6, 360, 18), Qt.AlignmentFlag.AlignVCenter, "LIVE WAVEFORM & GAIN REDUCTION (6s) — DRAG THRESHOLD")
+
+    # 3B. Interactive Transfer Curve (Input dB vs Output dB, -60..0 dB)
+    draw_recessed_glass(p, curve_rect, 10.0, BORDER, 1.6)
+    cl, cr, ct, cb = curve_rect.left() + 44, curve_rect.right() - 20, curve_rect.top() + 30, curve_rect.bottom() - 32
+    cw, ch = cr - cl, cb - ct
+
+    def tx_db(db: float) -> float:
+        return cl + ((db + 60.0) / 60.0) * cw
+
+    def ty_db(db: float) -> float:
+        return cb - ((db + 60.0) / 60.0) * ch
+
+    for db in (-60, -48, -36, -24, -12, 0):
+        xx, yy = tx_db(float(db)), ty_db(float(db))
+        p.setPen(QPen(QColor(139, 107, 63, 45), 1.0))
+        p.drawLine(QPointF(xx, ct), QPointF(xx, cb))
+        p.drawLine(QPointF(cl, yy), QPointF(cr, yy))
+        if db in (-60, -36, -12, 0):
+            p.setPen(TXT_SEC)
+            p.setFont(font(8, False, True))
+            p.drawText(QRectF(xx - 16, cb + 6, 32, 16), Qt.AlignmentFlag.AlignCenter, f"{db}")
+            p.drawText(QRectF(curve_rect.left() + 4, yy - 8, 34, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{db}")
+
+    # 1:1 Unity reference diagonal
+    p.setPen(QPen(QColor(168, 172, 180, 90), 1.3, Qt.PenStyle.DashLine))
+    p.drawLine(QPointF(tx_db(-60), ty_db(-60)), QPointF(tx_db(0), ty_db(0)))
+
+    # Soft-knee 4:1 compressor transfer curve (-18 dB threshold, 6 dB knee)
+    tcurve = QPainterPath()
+    ratio, knee = 4.0, 6.0
+    for idx_c in range(121):
+        in_d = -60.0 + idx_c * 0.5
+        diff = in_d - thresh_db
+        if 2.0 * diff < -knee:
+            out_d = in_d
+        elif 2.0 * diff > knee:
+            out_d = thresh_db + diff / ratio
+        else:
+            x_k = diff + knee * 0.5
+            out_d = in_d + (1.0 / ratio - 1.0) * (x_k * x_k) / (2.0 * knee)
+        px_c, py_c = tx_db(in_d), ty_db(out_d)
+        if idx_c == 0:
+            tcurve.moveTo(px_c, py_c)
+        else:
+            tcurve.lineTo(px_c, py_c)
+    p.setPen(QPen(QColor(38, 229, 200, 68), 8.0))
+    p.drawPath(tcurve)
+    p.setPen(QPen(PHOSPHOR, 2.8))
+    p.drawPath(tcurve)
+
+    # Live glowing input operating dot (-11.2 dB -> -16.3 dB)
+    dot_x, dot_y = tx_db(-11.2), ty_db(-16.3)
+    draw_led_dot(p, dot_x, dot_y, 7.5, AMBER, True)
+    p.setPen(TXT_SEC)
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(cl, curve_rect.top() + 6, cw, 18), Qt.AlignmentFlag.AlignVCenter, "TRANSFER CURVE (4.0:1  •  6 dB KNEE)")
+
+    # 3C. 16-Segment Gain Reduction LED Ladder Meter
+    draw_recessed_glass(p, gr_rect, 10.0, BORDER, 1.6)
+    p.setPen(AMBER)
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(gr_rect.left(), gr_rect.top() + 8, gr_rect.width(), 18), Qt.AlignmentFlag.AlignCenter, "GR METER")
+    seg_top = gr_rect.top() + 34
+    seg_h = (gr_rect.height() - 78) / 16.0
+    lit_segs = 6  # -5.4 dB
+    for s in range(16):
+        sy = seg_top + s * seg_h
+        is_lit = s < lit_segs
+        scol = CRIMSON if s >= 10 else (AMBER if s >= 4 else LED_AMBER)
+        fill = scol if is_lit else QColor(scol.red(), scol.green(), scol.blue(), 34)
+        draw_rounded_box(p, QRectF(gr_rect.left() + 20, sy + 1.5, gr_rect.width() - 40, seg_h - 4.0), 2.5, fill)
+    p.setPen(AMBER)
+    p.setFont(font(11, True, True))
+    p.drawText(QRectF(gr_rect.left(), gr_rect.bottom() - 32, gr_rect.width(), 24), Qt.AlignmentFlag.AlignCenter, "-5.4 dB")
+
+    # 4. Bottom Analog Rotary Knob Bank (6 Dynamics Controls)
+    draw_brushed_metal(p, QRectF(18, 518, W - 36, 274), 10.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    draw_hex_screw(p, 30, 530, 4.0)
+    draw_hex_screw(p, W - 30, 530, 4.0)
+    draw_hex_screw(p, 30, 780, 4.0)
+    draw_hex_screw(p, W - 30, 780, 4.0)
+
+    knobs = [
+        ("THRESHOLD", "-18.0 dB", 0.35, CRIMSON),
+        ("RATIO", "4.0 : 1", -0.20, AMBER),
+        ("ATTACK", "10.0 ms", -0.45, CYAN),
+        ("RELEASE", "120 ms", -0.10, CYAN),
+        ("KNEE", "6.0 dB", 0.15, PHOSPHOR),
+        ("MAKEUP", "+3.2 dB", 0.28, GREEN),
+    ]
+    kw = (W - 96) / len(knobs)
+    for ki, (klbl, kval, knorm, kcol) in enumerate(knobs):
+        kcx = 48 + ki * kw + kw * 0.5
+        kcy = 638.0
+        p.setPen(TXT_SEC)
+        p.setFont(font(10, True, True))
+        p.drawText(QRectF(kcx - 80, 544, 160, 22), Qt.AlignmentFlag.AlignCenter, klbl)
+        draw_rotary_pan_knob(p, kcx, kcy, 40.0, knorm, kcol)
+        draw_recessed_glass(p, QRectF(kcx - 64, 718, 128, 36), 5.5, QColor(kcol.red(), kcol.green(), kcol.blue(), 155), 1.2)
+        p.setPen(kcol)
+        p.setFont(font(11, True, True))
+        p.drawText(QRectF(kcx - 64, 718, 128, 36), Qt.AlignmentFlag.AlignCenter, kval)
+
+    p.end()
+    return img
+
+
 def render_feature_banner(mixer_img: QImage, eq_img: QImage) -> QImage:
     """Renders 1024x500 Analog Console hero banner for docs/images/banner.png."""
     W, H = 1024, 500
@@ -1615,8 +1975,8 @@ def render_feature_banner(mixer_img: QImage, eq_img: QImage) -> QImage:
     p.setFont(font(30, True))
     p.drawText(QRectF(152, 74, 360, 46), Qt.AlignmentFlag.AlignVCenter, "ReaMix Remote")
     p.setPen(CYAN)
-    p.setFont(font(10, True, True))
-    p.drawText(QRectF(154, 122, 340, 20), Qt.AlignmentFlag.AlignVCenter, "v2.0  •  ANALOG STUDIO CONSOLE EDITION")
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(154, 122, 340, 20), Qt.AlignmentFlag.AlignVCenter, "v2.2.1  •  ANALOG CONSOLE & LIVE RTA")
 
     # Tagline & description
     p.setPen(TXT_PRI)
@@ -1627,14 +1987,14 @@ def render_feature_banner(mixer_img: QImage, eq_img: QImage) -> QImage:
     p.drawText(
         QRectF(44, 210, 444, 68),
         Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
-        "Sculpted 3D console faders, knurled rotary pan knobs, 20-segment LED VU ladders, CRT ReaEQ graph, timeline scrubbing & 1-second QR pairing.",
+        "4096-pt Live RTA behind every EQ, Dynamics Visualizers, REAPER-style Stereo/Mono HD Waveforms, 3D Console Faders & 1-second QR/USB pairing.",
     )
 
     # 2x2 Hardware LED Feature Pills
     pills = [
-        (44, 304, "3D ANALOG MIXER", CYAN),
-        (246, 304, "CRT REAEQ & FX", GREEN),
-        (44, 356, "TIMELINE & LOOP", LED_AMBER),
+        (44, 304, "4096-PT RTA & EQ", CYAN),
+        (246, 304, "DYNAMICS VISUALIZER", GREEN),
+        (44, 356, "HD STEREO WAVEFORMS", LED_AMBER),
         (246, 356, "WI-FI QR & USB ~3ms", PHOSPHOR),
     ]
     for px, py, plbl, pcol in pills:
@@ -1704,11 +2064,13 @@ def main() -> int:
             QFontDatabase.addApplicationFont(str(fpath))
     mixer_img = render_android_mixer()
     eq_img = render_android_reaeq()
+    dynamics_img = render_android_dynamics()
     timeline_img = render_android_timeline()
     inputs_img = render_android_inputs_qr()
 
     save_qimage(mixer_img, "android-mixer")
     save_qimage(eq_img, "android-reaeq")
+    save_qimage(dynamics_img, "android-dynamics")
     save_qimage(timeline_img, "android-timeline")
     save_qimage(inputs_img, "android-inputs-qr")
 

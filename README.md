@@ -12,7 +12,7 @@
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Remote.apk)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
-[![REAPER WebRC + Lua Bridge](https://img.shields.io/badge/REAPER-WebRC%20%2B%20Lua%20Bridge%20v2.8-FFB300?style=flat-square)](reaper_script/ReaMix_Bridge.lua)
+[![REAPER WebRC + Lua Bridge](https://img.shields.io/badge/REAPER-WebRC%20%2B%20Lua%20Bridge%20v2.10-FFB300?style=flat-square)](reaper_script/ReaMix_Bridge.lua)
 
 <br />
 
@@ -48,19 +48,26 @@ Download the latest signed binaries directly from GitHub Releases — no build t
       <strong>Studio Mixer Console</strong> — Multi-touch faders, live peak-hold VU meters, input chips &amp; pinned Master fader
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/android-reaeq.png" alt="Interactive ReaEQ Frequency Graph" width="100%" />
+      <img src="docs/images/android-reaeq.png" alt="Interactive EQ with 4096-pt Live RTA Spectrum" width="100%" />
       <br />
-      <strong>Interactive ReaEQ &amp; FX Editor</strong> — Desktop-calibrated 20 Hz–24 kHz curve, drag nodes, Add/Delete Band &amp; ±12 dB scaling
+      <strong>Universal Parametric EQ &amp; 4096-pt Live RTA</strong> — ReaEQ &amp; third-party EQs (Pro-Q 4, TDR Nova) with live 64-band RTA, +3 dB/oct tilt, independent dBFS axis &amp; Add/Delete Band
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/images/android-timeline.png" alt="Interactive Arrangement Timeline" width="100%" />
+      <img src="docs/images/android-dynamics.png" alt="Graphical Dynamics Visualizer for Compressors, Gates and Limiters" width="100%" />
       <br />
-      <strong>Arrangement Timeline</strong> — Media clips, clickable Markers &amp; Regions, draggable loop handles &amp; follow-playhead mode
+      <strong>Graphical Dynamics Visualizers</strong> — Live scrolling waveform &amp; GR oscilloscope with draggable Threshold line, Transfer Curve, 16-segment GR meter &amp; analog knobs
     </td>
     <td width="50%" align="center">
-      <img src="docs/images/android-inputs-qr.png" alt="Track Audio/MIDI Input Picker and QR Quick-Connect" width="100%" />
+      <img src="docs/images/android-timeline.png" alt="Interactive Timeline with REAPER-Style HD Stereo/Mono Waveforms" width="100%" />
+      <br />
+      <strong>Arrangement Timeline &amp; HD Waveforms</strong> — Zoom-adaptive REAPER-style bipolar Mono &amp; Stereo L/R waveforms, MIDI note previews, Marker/Region CRUD &amp; loop handles
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/images/android-inputs-qr.png" alt="Track Audio/MIDI Input Picker and QR Quick-Connect" width="70%" />
       <br />
       <strong>Audio/MIDI Input Picker &amp; QR Pairing</strong> — Assign Mono/Stereo or MIDI device &amp; channel; scan PC QR code in 1 second
     </td>
@@ -89,10 +96,11 @@ Download the latest signed binaries directly from GitHub Releases — no build t
 ## Key Features
 
 - **Multi-Touch Analog Studio Console, Fullscreen Immersive Mode & Exact Track Color Sync:** Authentic SSL/Neve/API-inspired brushed gunmetal console running in true edge-to-edge **Fullscreen Immersive Mode** (hiding status/navigation bars with swipe-to-reveal), sculpted 3D faders, knurled rotary pan knobs, 20-segment LED ladder VU meters, Mute/Solo/Rec Arm switches, OS-independent PC ↔ App **Track Color Sync** & vivid **Random Color**, backlit **Track & Global Automation Mode** controls (`Trim/Read`, `Read`, `Touch`, `Write`, `Latch`, `Latch Preview`, `Global Override`), Sends inspection, and an optional pinned Master channel.
-- **Universal Parametric EQ & Clean Installed Plugin Browser:** Desktop-calibrated `20 Hz – 24 kHz` CRT frequency response graph supporting both **ReaEQ** (native `vst_chunk` Add/Delete Band) and third-party parametric EQs (**FabFilter Pro-Q 4/3**, **Kirchhoff-EQ**, **TDR Nova**, **Waves F6**, etc.) with automatic Q/octave detection, dynamic filter shapes, and `±12`/`±18`/`±30 dB` scales — plus an automatic **Installed Plugin Browser** scanning every VST3, VST, CLAP, AU, and JSFX plugin on your PC displaying clean plugin names & vendors (zero file paths) with instant search, format filters, Favorites, and Recent history.
-- **Interactive Timeline, Markers/Regions & Tempo Control:** Visual arrangement view with media item clips, touch playhead scrubbing, clickable Markers & Regions, draggable loop handles, wall-clock `MM:SS.mmm` (`HH:MM:SS.mmm` ≥ 1 hr) + `Bars.Beats` transport readout, and a dedicated Tempo sheet with **TAP TEMPO**.
+- **Universal Parametric EQ, 4096-pt Live RTA & Clean Installed Plugin Browser:** Desktop-calibrated `20 Hz – 24 kHz` CRT frequency response graph supporting both **ReaEQ** (native `vst_chunk` Add/Delete Band) and third-party parametric EQs (**FabFilter Pro-Q 4/3**, **Kirchhoff-EQ**, **TDR Nova**, **Waves F6**, etc.) backed by a zero-setup auto-deployed **4096-point complex FFT 64-band Real-Time Spectrum Analyzer (RTA)** (`ReaMix_RTA.jsfx` v2.10 via `gmem`) with exact `freqToX` alignment, independent `-90..0 dBFS` scale, `PRE/POST` tap switching, and `+3 dB/oct` tilt — plus a searchable **Installed Plugin Browser** with clean names & vendors (zero file paths) and bulletproof GUID-based FX bypass.
+- **Graphical Dynamics Visualizers (Compressor, Gate, Limiter):** Dedicated oscilloscope + transfer-curve visualizer for ReaComp, ReaGate, ReaLimit, FabFilter Pro-C/G/L, SSL/1176/LA-2A, and more, featuring live scrolling input & native `GainReduction_dB` history, a **draggable Threshold line**, interactive `Input → Output` transfer curve, 16-segment GR LED ladder meter, and analog rotary knobs.
+- **HD Bipolar Stereo/Mono Timeline Waveforms, Marker/Region CRUD & Mobile Recording Review:** Zoom-adaptive REAPER-style bipolar Mono & stacked Stereo L/R audio waveforms, MIDI note bar previews, clip gain tags, full **Marker & Region Create/Edit/Delete**, wall-clock `MM:SS.mmm` + `Bars.Beats` transport readout, **TAP TEMPO**, and **REAPER PC Post-Recording Popup Bypass** with a live mobile `SAVE / DISCARD / RETAKE` bar & review dialog.
 - **Audio (Mono/Stereo) & MIDI Track Input Selection:** Tappable Input Chips directly on channel strips, Track Inspector Recording Input + native Record Monitor (`Off` / `On` / `Auto`), and a full `I_RECINPUT` picker covering hardware Audio Mono, Audio Stereo pairs (with optional overlapping pairs), **All MIDI Inputs**, **Virtual MIDI Keyboard**, physical MIDI devices, and MIDI channels `1–16` / `All`.
-- **1-Click Windows PC Companion (`ReaMix PC Companion`):** Auto-detects standard (`%APPDATA%\REAPER`) or Portable REAPER installations, enforces a running-REAPER safety guard, saves timestamped backups in `ReaMix_Backups\`, safely edits `reaper.ini` line-by-line, installs `ReaMix_Bridge.lua` (v2.8) with zero-SWS auto-start via `Scripts\__startup.lua`, optionally adds the Private-LAN Windows Firewall rule, and includes a clean 1-click **Uninstall / Revert**.
+- **1-Click Windows PC Companion (`ReaMix PC Companion`):** Auto-detects standard (`%APPDATA%\REAPER`) or Portable REAPER installations, enforces a running-REAPER safety guard, saves timestamped backups in `ReaMix_Backups\`, safely edits `reaper.ini` line-by-line, installs `ReaMix_Bridge.lua` (v2.10) with zero-SWS auto-start via `Scripts\__startup.lua`, optionally adds the Private-LAN Windows Firewall rule, and includes a clean 1-click **Uninstall / Revert**.
 - **1-Second QR Code Pairing:** Powered by CameraX + on-device Google ML Kit Barcode Scanning (`reamix://connect?...`) to auto-fill IP, Port, and optional HTTP Basic credentials without typing.
 - **Optional USB Ultra-Low Latency Mode (~2–5 ms RTT):** Built-in 1-click Google Platform-Tools ADB installer and silent background USB reverse-tunnel daemon (`adb reverse tcp:8080 tcp:8080`) in PC Companion, plus USB Tethering auto-discovery and automatic Wi-Fi fallback — zero Wi-Fi jitter.
 - **Privacy First:** 100% local LAN / USB loopback communication, zero ads, zero telemetry, zero external servers, and strictly on-device QR scanning.
@@ -102,7 +110,7 @@ Download the latest signed binaries directly from GitHub Releases — no build t
 ## Quick Start (3 Steps)
 
 1. **Configure REAPER in 1 Click (Windows):**
-   Download and run [`ReaMix_Companion.exe`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe). Close REAPER if open, click **Apply Configuration to REAPER**, then click **Launch REAPER** (confirm green **WebRC** and **Bridge v2.8** status badges).
+   Download and run [`ReaMix_Companion.exe`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe). Close REAPER if open, click **Apply Configuration to REAPER**, then click **Launch REAPER** (confirm green **WebRC** and **Bridge v2.10** status badges).
 2. **Install the Android App:**
    Download and install [`ReaMix_Remote.apk`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Remote.apk) on your Android 8.0+ phone or tablet.
 3. **Connect via QR Code or USB:**
@@ -123,7 +131,7 @@ ReaMix-Suite/
 │   ├── ui/                  # Studio-dark dashboard & Windows System Tray
 │   ├── packaging/           # PyInstaller build_exe.bat & Inno Setup ReaMix_Setup.iss
 │   └── tests/               # Python unit tests
-├── reaper_script/           # ReaMix_Bridge.lua (v2.8 single-instance REAPER companion script)
+├── reaper_script/           # ReaMix_Bridge.lua (v2.10) + ReaMix_RTA.jsfx (4096-pt gmem RTA tap)
 ├── branding/                # Master SVG logo, icon pipeline & screenshot capture scripts
 ├── docs/                    # GitHub visuals (docs/images/) & release notes templates
 ├── scripts/                 # Keystore generator & GitHub Release asset staging scripts

@@ -28,6 +28,7 @@ from main import STUDIO_DARK_QSS
 from ui.main_window import MainWindow, load_companion_window_icon
 
 OUT_DIR = REPO_ROOT / "branding" / "screenshots"
+DOCS_IMG_DIR = REPO_ROOT / "docs" / "images"
 WEB_SHOTS_DIR = (
     REPO_ROOT.parent / "biberzahi-portfolio" / "public" / "images" / "projects" / "screenshots"
 )
@@ -47,9 +48,12 @@ def save_pixmap_and_webp(qpixmap, name: str) -> None:
     png_path = OUT_DIR / f"{name}.png"
     qpixmap.save(str(png_path), "PNG")
 
+    pil_img = Image.open(png_path).convert("RGBA")
+    if DOCS_IMG_DIR.exists():
+        pil_img.convert("RGB").save(DOCS_IMG_DIR / f"{name}.png", "PNG", optimize=True)
+
     if WEB_SHOTS_DIR.parent.parent.parent.exists():
         WEB_SHOTS_DIR.mkdir(parents=True, exist_ok=True)
-        pil_img = Image.open(png_path).convert("RGBA")
         pil_img.save(WEB_SHOTS_DIR / f"{name}.png", "PNG", optimize=True)
         pil_img.convert("RGB").save(WEB_SHOTS_DIR / f"{name}.webp", "WEBP", quality=92, method=6)
     print(f"CAPTURED: {png_path} ({qpixmap.width()}x{qpixmap.height()})")
@@ -88,16 +92,16 @@ def main() -> int:
     win.username_edit.setText("")
     win.password_edit.setText("")
     win.setup_feedback_lbl.setText(
-        "Configuration applied successfully (WebRC enabled on port 8080; ReaMix Bridge v2.8 auto-start configured). "
-        "Backup saved to 20261212_003500."
+        "Configuration applied successfully (WebRC enabled on port 8080; ReaMix Bridge v2.10 auto-start configured). "
+        "Backup saved to 20261215_203000."
     )
-    win.footer_status.setText("REAPER WebRC Online on :8080  •  ReaMix Bridge v2.8 Active  •  USB Tunnel Ready")
+    win.footer_status.setText("REAPER WebRC Online on :8080  •  ReaMix Bridge v2.10 Active  •  USB Tunnel Ready")
 
     # Apply live green/cyan status pills (with REAPER guard banner hidden)
     demo_health = ReaperHealthStatus(
         webrc_online=True,
         bridge_online=True,
-        bridge_version="2.8",
+        bridge_version="2.10",
         bpm=124.0,
         port=8080,
     )

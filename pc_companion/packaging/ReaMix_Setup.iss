@@ -2,7 +2,7 @@
 ; Compile with Inno Setup 6 (ISCC.exe packaging\ReaMix_Setup.iss) after running packaging\build_exe.bat.
 
 #define MyAppName "ReaMix PC Companion"
-#define MyAppVersion "2.1.1"
+#define MyAppVersion "2.2.1"
 #define MyAppPublisher "ReaMix Remote"
 #define MyAppExeName "ReaMix_Companion.exe"
 
