@@ -13,7 +13,7 @@ from typing import Optional
 
 from .reaper_locator import is_reaper_running
 
-BRIDGE_VERSION = "2.10"
+BRIDGE_VERSION = "2.11"
 FIREWALL_RULE_NAME = "ReaMix Remote (REAPER WebRC)"
 
 STARTUP_BEGIN_MARKER = "-- BEGIN REAMIX_BRIDGE_AUTOSTART"

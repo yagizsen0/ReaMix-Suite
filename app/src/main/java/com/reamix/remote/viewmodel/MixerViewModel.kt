@@ -12,6 +12,9 @@ import com.reamix.remote.data.model.ConnectionMode
 import com.reamix.remote.data.model.ConnectionProfile
 import com.reamix.remote.data.model.ConnectionStatus
 import com.reamix.remote.data.model.ConnectionTestResult
+import com.reamix.remote.data.model.CustomDeckPad
+import com.reamix.remote.data.model.CustomDeckPadCodec
+import com.reamix.remote.data.model.DeckPage
 import com.reamix.remote.data.model.DynamicsInfo
 import com.reamix.remote.data.model.DynamicsParam
 import com.reamix.remote.data.model.EqBandLockTracker
@@ -30,6 +33,7 @@ import com.reamix.remote.data.model.PluginNameSanitizer
 import com.reamix.remote.data.model.ReaEqBandDetail
 import com.reamix.remote.data.model.ReaperMarker
 import com.reamix.remote.data.model.ReaperPollSnapshot
+import com.reamix.remote.data.model.ReaperRecordMode
 import com.reamix.remote.data.model.ReaperRegion
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.data.model.RecordingStopBehavior
@@ -72,7 +76,8 @@ enum class AppScreen {
 
 enum class WorkspaceMode {
     MIXER,
-    TIMELINE
+    TIMELINE,
+    DECK
 }
 
 data class AddedFxBanner(
@@ -139,7 +144,13 @@ data class MixerUiState(
     // Post-Recording Mobile Review & Live Rec Bar
     val showRecordingReviewDialog: Boolean = false,
     val recordingElapsedSeconds: Double = 0.0,
+    val optimisticTakeNumber: Int? = null,
     val statusToastUndoAction: Boolean = false,
+    // Studio Deck & Solo Recording Booth (v2.3.0)
+    val deckPage: DeckPage = DeckPage.REC_BOOTH,
+    val deckFocusedTrackIndex: Int? = null,
+    val deckWakeLockEnabled: Boolean = true,
+    val customDeckPads: List<CustomDeckPad> = CustomDeckPadCodec.defaultPads(),
     // Track Recording Inputs (Audio Mono, Audio Stereo, MIDI, None)
     val inputsSnapshot: InputsSnapshot = InputsSnapshot(),
     val isLoadingInputs: Boolean = false,
@@ -216,6 +227,27 @@ data class MixerUiState(
             val td = timelineData ?: return null
             return if (td.hasLoopRange) td.loopStartSeconds to td.loopEndSeconds else null
         }
+
+    val activeTakeNumber: Int
+        get() = (optimisticTakeNumber ?: bridgeState.sessionTakeNumber).coerceAtLeast(1)
+
+    val effectiveMetronomeEnabled: Boolean
+        get() = if (bridgeState.isOnline && bridgeState.isMetronomeOn != null) {
+            bridgeState.isMetronomeOn
+        } else {
+            transport.isMetronomeEnabled
+        }
+
+    val armedTracks: List<ReaperTrack>
+        get() = tracks.filter { !it.isMaster && it.flags.isRecArmed }
+
+    val deckActiveArmedTrack: ReaperTrack?
+        get() {
+            val armed = armedTracks
+            if (armed.isEmpty()) return null
+            return deckFocusedTrackIndex?.let { idx -> armed.firstOrNull { it.index == idx } }
+                ?: armed.first()
+        }
 }
 
 private enum class LockedParam {
@@ -233,7 +265,10 @@ private enum class LockedParam {
     FX_ENABLED,
     AUTOMATION_MODE,
     GLOBAL_AUTOMATION,
-    COLOR
+    COLOR,
+    METRONOME,
+    PRE_ROLL,
+    RECORD_MODE
 }
 
 private data class ParamLockKey(
@@ -305,14 +340,15 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
             ) { favorites, recent, pinnedFx ->
                 Triple(favorites, recent, pinnedFx)
             }
-            combine(corePrefs, fxPrefs) { core, fx ->
+            combine(corePrefs, fxPrefs, preferencesRepository.customDeckPadsFlow) { core, fx, deckPads ->
                 PrefsBundle(
                     active = core.first,
                     saved = core.second,
                     settings = core.third,
                     favorites = fx.first,
                     recent = fx.second,
-                    pinnedFx = fx.third
+                    pinnedFx = fx.third,
+                    customDeckPads = deckPads
                 )
             }.collect { bundle ->
                 _uiState.update { state ->
@@ -322,7 +358,8 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                         settings = bundle.settings,
                         favoritePlugins = bundle.favorites,
                         recentPlugins = bundle.recent,
-                        pinnedFxParams = bundle.pinnedFx
+                        pinnedFxParams = bundle.pinnedFx,
+                        customDeckPads = bundle.customDeckPads
                     )
                 }
             }
@@ -335,7 +372,8 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         val settings: AppSettings,
         val favorites: List<String>,
         val recent: List<InstalledFxItem>,
-        val pinnedFx: Map<String, Set<Int>>
+        val pinnedFx: Map<String, Set<Int>>,
+        val customDeckPads: List<CustomDeckPad>
     )
 
     // --- Lifecycle Hooks ---
@@ -368,6 +406,10 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
             timelinePollingJob = null
             timelinePeaksJob?.cancel()
             timelinePeaksJob = null
+            if (mode == WorkspaceMode.DECK && _uiState.value.bridgeState.isOnline) {
+                refreshBridgeStateOnce()
+                refreshTrackInputs()
+            }
         }
     }
 
@@ -638,7 +680,7 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openPluginEditor(trackIndex: Int, fxIndex: Int) {
         if (!_uiState.value.bridgeState.isOnline) {
-            showToast("Live plugin parameter editing requires ReaMix_Bridge.lua v2.10.")
+            showToast("Live plugin parameter editing requires ReaMix_Bridge.lua v2.11.")
             openBridgeSetupDialog()
             return
         }
@@ -1504,7 +1546,7 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     isLoadingFxEditor = false,
-                    fxEditorError = "Bridge did not respond with plugin info. Make sure ReaMix_Bridge.lua v2.10 is running in REAPER."
+                    fxEditorError = "Bridge did not respond with plugin info. Make sure ReaMix_Bridge.lua v2.11 is running in REAPER."
                 )
             }
             return
@@ -3394,7 +3436,13 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveRecordingTake(showUndoSnackbar: Boolean = false) {
         recordingStartClockMs = null
-        _uiState.update { it.copy(showRecordingReviewDialog = false, recordingElapsedSeconds = 0.0) }
+        _uiState.update {
+            it.copy(
+                showRecordingReviewDialog = false,
+                recordingElapsedSeconds = 0.0,
+                optimisticTakeNumber = null
+            )
+        }
         sendTransportAction(optimistic = { it.copy(playState = PlayState.STOPPED) }) {
             apiClient.stopAndSaveAllRecording(it)
         }
@@ -3407,16 +3455,60 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
 
     fun discardRecordingTake() {
         recordingStartClockMs = null
-        _uiState.update { it.copy(showRecordingReviewDialog = false, recordingElapsedSeconds = 0.0) }
+        _uiState.update {
+            it.copy(
+                showRecordingReviewDialog = false,
+                recordingElapsedSeconds = 0.0,
+                optimisticTakeNumber = null
+            )
+        }
         sendTransportAction(optimistic = { it.copy(playState = PlayState.STOPPED) }) {
             apiClient.stopAndDeleteAllRecording(it)
         }
         showToast("Take discarded.")
     }
 
-    fun retakeRecording() {
+    fun saveAndNewTake() {
+        val currentState = _uiState.value
+        val nextTake = currentState.activeTakeNumber + 1
         recordingStartClockMs = nowMs()
-        _uiState.update { it.copy(showRecordingReviewDialog = false, recordingElapsedSeconds = 0.0) }
+        _uiState.update {
+            it.copy(
+                showRecordingReviewDialog = false,
+                recordingElapsedSeconds = 0.0,
+                optimisticTakeNumber = nextTake,
+                transport = it.transport.copy(playState = PlayState.RECORDING)
+            )
+        }
+        val bridge = currentState.bridgeState
+        val profile = targetProfile()
+        viewModelScope.launch {
+            if (bridge.isOnline && bridge.isVersionAtLeast("2.11")) {
+                val seq = nextSeq()
+                apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.stopRecNewTake(seq))
+                delay(180L)
+                apiClient.getBridgeCmdResult(profile).getOrNull()?.takeIf { it.seqTag == seq }?.takeNumber?.let { confirmed ->
+                    _uiState.update { st -> st.copy(optimisticTakeNumber = confirmed.coerceAtLeast(1)) }
+                }
+            } else {
+                apiClient.stopAndSaveAllRecording(profile)
+                delay(140L)
+                apiClient.record(profile)
+            }
+            showToast("Take saved — rolling Take #$nextTake")
+        }
+    }
+
+    fun retakeRecording() {
+        val currentTake = _uiState.value.activeTakeNumber
+        recordingStartClockMs = nowMs()
+        _uiState.update {
+            it.copy(
+                showRecordingReviewDialog = false,
+                recordingElapsedSeconds = 0.0,
+                transport = it.transport.copy(playState = PlayState.RECORDING)
+            )
+        }
         val bridge = _uiState.value.bridgeState
         val profile = targetProfile()
         viewModelScope.launch {
@@ -3424,10 +3516,10 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                 apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.stopRecRetake(nextSeq()))
             } else {
                 apiClient.stopAndDeleteAllRecording(profile)
-                delay(120L)
+                delay(140L)
                 apiClient.record(profile)
             }
-            showToast("Retaking from start position.")
+            showToast("Discarded — retaking Take #$currentTake")
         }
     }
 
@@ -3450,13 +3542,38 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cycleRecordingStopBehavior() {
+        val all = RecordingStopBehavior.entries
+        val current = _uiState.value.settings.recordingStopBehavior
+        val next = all[(all.indexOf(current) + 1) % all.size]
+        updateRecordingStopBehavior(next)
+        showToast("Rec Stop Mode: ${next.displayName}")
+    }
+
     fun record() {
+        val wasRecording = _uiState.value.transport.playState == PlayState.RECORDING ||
+            _uiState.value.transport.playState == PlayState.RECORD_PAUSED
         if (recordingStartClockMs == null) {
             recordingStartClockMs = nowMs()
+        }
+        if (!wasRecording) {
+            _uiState.update { it.copy(optimisticTakeNumber = null) }
         }
         sendTransportAction(
             optimistic = { it.copy(playState = PlayState.RECORDING) }
         ) { apiClient.record(it) }
+    }
+
+    fun playStopToggle() {
+        val playState = _uiState.value.transport.playState
+        if (playState == PlayState.RECORDING || playState == PlayState.RECORD_PAUSED) {
+            stop()
+            return
+        }
+        val willPlay = playState != PlayState.PLAYING
+        sendTransportAction(
+            optimistic = { it.copy(playState = if (willPlay) PlayState.PLAYING else PlayState.STOPPED) }
+        ) { apiClient.runNativeAction(it, "40044") }
     }
 
     fun toggleRepeat() = sendTransportAction(
@@ -3464,17 +3581,134 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
     ) { apiClient.toggleRepeat(it) }
 
     fun toggleMetronome() {
+        val key = ParamLockKey(0, LockedParam.METRONOME)
+        cooldownUntilMs[key] = nowMs() + 800L
+        val nextEnabled = !_uiState.value.effectiveMetronomeEnabled
         _uiState.update {
-            it.copy(transport = it.transport.copy(isMetronomeEnabled = !it.transport.isMetronomeEnabled))
+            it.copy(
+                transport = it.transport.copy(isMetronomeEnabled = nextEnabled),
+                bridgeState = if (it.bridgeState.isOnline) {
+                    it.bridgeState.copy(isMetronomeOn = nextEnabled)
+                } else it.bridgeState
+            )
         }
         viewModelScope.launch {
             val profile = targetProfile()
             apiClient.toggleMetronome(profile)
-            delay(80L)
+            delay(100L)
             apiClient.getMetronomeState(profile).getOrNull()?.let { enabled ->
                 _uiState.update { state ->
-                    state.copy(transport = state.transport.copy(isMetronomeEnabled = enabled))
+                    state.copy(
+                        transport = state.transport.copy(isMetronomeEnabled = enabled),
+                        bridgeState = if (state.bridgeState.isOnline) {
+                            state.bridgeState.copy(isMetronomeOn = enabled)
+                        } else state.bridgeState
+                    )
                 }
+            }
+        }
+    }
+
+    fun togglePreRollRecording() {
+        val key = ParamLockKey(0, LockedParam.PRE_ROLL)
+        cooldownUntilMs[key] = nowMs() + 900L
+        val nextPreRoll = !_uiState.value.bridgeState.isPreRollRecOn
+        _uiState.update {
+            it.copy(bridgeState = it.bridgeState.copy(isPreRollRecOn = nextPreRoll))
+        }
+        runReaperAction(
+            actionIdOrName = "41819",
+            toastMessage = if (nextPreRoll) "Pre-Roll before recording ON" else "Pre-Roll before recording OFF"
+        )
+    }
+
+    fun cycleRecordMode() {
+        val key = ParamLockKey(0, LockedParam.RECORD_MODE)
+        cooldownUntilMs[key] = nowMs() + 900L
+        val nextMode = _uiState.value.bridgeState.recordMode.next()
+        _uiState.update {
+            it.copy(bridgeState = it.bridgeState.copy(recordMode = nextMode))
+        }
+        runReaperAction(
+            actionIdOrName = nextMode.reaperActionId.toString(),
+            toastMessage = "Record Mode: ${nextMode.displayName}"
+        )
+    }
+
+    // --- Studio Deck State & Universal REAPER Action Runner ---
+
+    fun setDeckPage(page: DeckPage) {
+        _uiState.update { it.copy(deckPage = page) }
+    }
+
+    fun setDeckFocusedTrack(trackIndex: Int?) {
+        _uiState.update { it.copy(deckFocusedTrackIndex = trackIndex) }
+    }
+
+    fun toggleDeckWakeLock() {
+        val next = !_uiState.value.deckWakeLockEnabled
+        _uiState.update { it.copy(deckWakeLockEnabled = next) }
+        showToast(if (next) "Booth Wake Lock enabled" else "Booth Wake Lock disabled")
+    }
+
+    fun saveCustomDeckPad(pad: CustomDeckPad) {
+        viewModelScope.launch {
+            preferencesRepository.saveCustomDeckPad(pad)
+        }
+    }
+
+    fun resetCustomDeckPads() {
+        viewModelScope.launch {
+            preferencesRepository.resetCustomDeckPads()
+            showToast("Custom Deck pads restored to defaults.")
+        }
+    }
+
+    fun runReaperAction(
+        actionIdOrName: String,
+        toastMessage: String? = null,
+        showUndo: Boolean = false
+    ) {
+        val cleaned = actionIdOrName.trim()
+        if (cleaned.isEmpty()) return
+        val state = _uiState.value
+        val profile = targetProfile()
+        val useBridge = state.bridgeState.isOnline && state.bridgeState.isVersionAtLeast("2.11")
+        val isNumeric = cleaned.all { it.isDigit() }
+
+        viewModelScope.launch {
+            if (useBridge) {
+                val seq = nextSeq()
+                val sendRes = apiClient.sendBridgeCommand(profile, BridgeCommandBuilder.runAction(seq, cleaned))
+                if (sendRes.isFailure) {
+                    showToast("Failed to reach REAPER.")
+                    return@launch
+                }
+                var cmdResult = null as com.reamix.remote.data.model.BridgeCmdResult?
+                for (attempt in 0 until 3) {
+                    delay(if (attempt == 0) 75L else 85L)
+                    val res = apiClient.getBridgeCmdResult(profile).getOrNull()
+                    if (res != null && res.seqTag == seq) {
+                        cmdResult = res
+                        break
+                    }
+                }
+                if (cmdResult != null && !cmdResult.ok) {
+                    showToast(cmdResult.errorMessage.ifBlank { "Unknown REAPER action: $cleaned" })
+                } else if (!toastMessage.isNullOrBlank()) {
+                    showToast(toastMessage, showUndo = showUndo, durationMs = if (showUndo) 5500L else 2400L)
+                }
+                delay(120L)
+                refreshBridgeStateOnce()
+            } else if (isNumeric) {
+                val res = apiClient.runNativeAction(profile, cleaned)
+                if (res.isFailure) {
+                    showToast("Failed to run REAPER action $cleaned.")
+                } else if (!toastMessage.isNullOrBlank()) {
+                    showToast(toastMessage, showUndo = showUndo, durationMs = if (showUndo) 5500L else 2400L)
+                }
+            } else {
+                showToast("Named actions ($cleaned) require ReaMix_Bridge.lua v2.11+.")
             }
         }
     }
@@ -3981,14 +4215,41 @@ class MixerViewModel(application: Application) : AndroidViewModel(application) {
                 current.tracks
             }
 
+            val metLocked = isLocked(ParamLockKey(0, LockedParam.METRONOME), now)
+            val preLocked = isLocked(ParamLockKey(0, LockedParam.PRE_ROLL), now)
+            val recModeLocked = isLocked(ParamLockKey(0, LockedParam.RECORD_MODE), now)
+
+            val resolvedMet = if (metLocked) current.bridgeState.isMetronomeOn else incoming.isMetronomeOn
+            val resolvedPre = if (preLocked) current.bridgeState.isPreRollRecOn else incoming.isPreRollRecOn
+            val resolvedRecMode = if (recModeLocked) current.bridgeState.recordMode else incoming.recordMode
+
+            val isRecordingNow = current.transport.playState == PlayState.RECORDING ||
+                current.transport.playState == PlayState.RECORD_PAUSED
+            val nextOptimisticTake = when {
+                !isRecordingNow -> null
+                current.optimisticTakeNumber != null && incoming.sessionTakeNumber >= current.optimisticTakeNumber -> null
+                else -> current.optimisticTakeNumber
+            }
+
+            val updatedTransport = if (effectiveOnline && resolvedMet != null && !metLocked) {
+                current.transport.copy(isMetronomeEnabled = resolvedMet)
+            } else {
+                current.transport
+            }
+
             current.copy(
                 bridgeState = incoming.copy(
                     isOnline = effectiveOnline,
                     globalAutomationOverride = resolvedGao,
                     trackAutomationModes = mergedAutoMap,
-                    trackColors = mergedColorMap
+                    trackColors = mergedColorMap,
+                    isMetronomeOn = resolvedMet,
+                    isPreRollRecOn = resolvedPre,
+                    recordMode = resolvedRecMode
                 ),
-                tracks = updatedTracks
+                tracks = updatedTracks,
+                transport = updatedTransport,
+                optimisticTakeNumber = nextOptimisticTake
             )
         }
         // Automatically fetch hardware inputs & per-track I_RECINPUT when bridge comes online

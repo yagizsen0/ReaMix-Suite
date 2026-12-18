@@ -932,7 +932,10 @@ data class BridgeCmdResult(
     val addedFxName: String? = null,
     val addedSlot: Int? = null,
     val confirmedEnabled: Boolean? = null,
-    val fxGuid: String? = null
+    val fxGuid: String? = null,
+    val takeNumber: Int? = null,
+    val executedCommandId: Int? = null,
+    val toggleState: Int? = null
 )
 
 /**

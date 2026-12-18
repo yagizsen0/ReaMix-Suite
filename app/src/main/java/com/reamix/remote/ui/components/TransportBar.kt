@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
@@ -407,6 +408,13 @@ private fun WorkspaceModeSwitcher(
             selected = currentMode == WorkspaceMode.TIMELINE,
             compact = compact,
             onClick = { onSelectMode(WorkspaceMode.TIMELINE) }
+        )
+        WorkspaceModeTab(
+            label = "DECK",
+            icon = Icons.Default.GridView,
+            selected = currentMode == WorkspaceMode.DECK,
+            compact = compact,
+            onClick = { onSelectMode(WorkspaceMode.DECK) }
         )
     }
 }

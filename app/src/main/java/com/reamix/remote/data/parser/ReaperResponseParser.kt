@@ -28,6 +28,7 @@ import com.reamix.remote.data.model.ReaEqBandDetail
 import com.reamix.remote.data.model.ReaEqInfo
 import com.reamix.remote.data.model.ReaperMarker
 import com.reamix.remote.data.model.ReaperPollSnapshot
+import com.reamix.remote.data.model.ReaperRecordMode
 import com.reamix.remote.data.model.ReaperRegion
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.data.model.RtaData
@@ -336,6 +337,10 @@ object ReaperResponseParser {
                 val hex = (entry as? String)?.trim().orEmpty()
                 tcMap[idx] = if (hex.isEmpty()) null else parseTrackColor(hex)
             }
+            val met = root["met"] as? Boolean
+            val preRoll = (root["pre"] as? Boolean) ?: false
+            val recMode = ReaperRecordMode.fromCode((root["rm"] as? Number)?.toInt())
+            val takeNum = ((root["tk"] as? Number)?.toInt() ?: 1).coerceAtLeast(1)
             return BridgeState(
                 isOnline = isOnline,
                 version = version,
@@ -345,7 +350,11 @@ object ReaperResponseParser {
                 heartbeat = hb,
                 globalAutomationOverride = gao,
                 trackAutomationModes = amMap,
-                trackColors = tcMap
+                trackColors = tcMap,
+                isMetronomeOn = met,
+                isPreRollRecOn = preRoll,
+                recordMode = recMode,
+                sessionTakeNumber = takeNum
             )
         }
 
@@ -910,6 +919,9 @@ object ReaperResponseParser {
         val addedSlot = (root["slot"] as? Number)?.toInt()
         val confirmedEnabled = root["enabled"] as? Boolean
         val fxGuid = (root["guid"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val takeNum = (root["takeNum"] as? Number)?.toInt()
+        val executedCmdId = (root["cmd"] as? Number)?.toInt()
+        val toggleState = (root["toggle"] as? Number)?.toInt()
 
         return BridgeCmdResult(
             seqTag = seq,
@@ -920,7 +932,10 @@ object ReaperResponseParser {
             addedFxName = addedFxName,
             addedSlot = addedSlot,
             confirmedEnabled = confirmedEnabled,
-            fxGuid = fxGuid
+            fxGuid = fxGuid,
+            takeNumber = takeNum,
+            executedCommandId = executedCmdId,
+            toggleState = toggleState
         )
     }
 

@@ -218,6 +218,13 @@ class ReaperApiClient(
     suspend fun resetTrackDefaultColorNative(profile: ConnectionProfile, trackIndex: Int): Result<String> =
         executeCommand(profile, "40297;SET/TRACK/$trackIndex/SEL/1;40360")
 
+    /**
+     * Executes any REAPER Main action ID natively over WebRC (`/_/<actionId>`).
+     * Works for standard numeric action IDs even when ReaMix_Bridge.lua is offline.
+     */
+    suspend fun runNativeAction(profile: ConnectionProfile, actionId: String): Result<String> =
+        executeCommand(profile, actionId.trim())
+
     // --- ReaMix_Bridge.lua EXTSTATE Communication ---
 
     suspend fun sendBridgeCommand(profile: ConnectionProfile, payload: String): Result<String> {

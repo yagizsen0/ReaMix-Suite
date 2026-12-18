@@ -218,22 +218,25 @@ class ReaperResponseParserTest {
         assertEquals(4, bridgeState.timeSigDen)
         assertEquals(987654L, bridgeState.heartbeat)
 
-        // v2.10 JSON state format passes minimum version check
-        val jsonStateV210 = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.10","bpm":120.00,"ts_num":4,"ts_den":4,"gao":-1,"am":[0,1,2],"tc":["","#FF0000","#00FF00"],"hb":555000}"""
+        // v2.11 JSON state format passes minimum version check
+        val jsonStateV211 = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.11","bpm":120.00,"ts_num":4,"ts_den":4,"gao":-1,"am":[0,1,2],"tc":["","#FF0000","#00FF00"],"met":true,"pre":true,"rm":1,"tk":3,"hb":555000}"""
+        val v211State = ReaperResponseParser.parseBridgeState(jsonStateV211)
+        assertTrue(v211State.isOnline)
+        assertEquals("2.11", v211State.version)
+        assertFalse(v211State.isOutdated)
+        assertEquals(120.0, v211State.bpm!!, 0.001)
+        assertEquals(3, v211State.trackAutomationModes.size)
+        assertEquals(3, v211State.trackColors.size)
+        assertEquals(true, v211State.isMetronomeOn)
+        assertTrue(v211State.isPreRollRecOn)
+        assertEquals(3, v211State.sessionTakeNumber)
+
+        // Older v2.10 JSON state triggers outdated warning
+        val jsonStateV210 = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.10","bpm":120.00,"ts_num":4,"ts_den":4,"hb":555001}"""
         val v210State = ReaperResponseParser.parseBridgeState(jsonStateV210)
         assertTrue(v210State.isOnline)
         assertEquals("2.10", v210State.version)
-        assertFalse(v210State.isOutdated)
-        assertEquals(120.0, v210State.bpm!!, 0.001)
-        assertEquals(3, v210State.trackAutomationModes.size)
-        assertEquals(3, v210State.trackColors.size)
-
-        // Older v2.9 JSON state triggers outdated warning
-        val jsonStateV29 = """EXTSTATE	ReaMix	state	{"status":"online","v":"2.9","bpm":120.00,"ts_num":4,"ts_den":4,"hb":555001}"""
-        val v29State = ReaperResponseParser.parseBridgeState(jsonStateV29)
-        assertTrue(v29State.isOnline)
-        assertEquals("2.9", v29State.version)
-        assertTrue(v29State.isOutdated)
+        assertTrue(v210State.isOutdated)
 
         val offlineBody = "EXTSTATE\tReaMix\tstate\tstatus=offline"
         assertFalse(ReaperResponseParser.parseBridgeState(offlineBody).isOnline)

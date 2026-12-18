@@ -12,7 +12,7 @@
 [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Remote.apk)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?style=flat-square&logo=windows&logoColor=white)](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe)
 [![Lisans: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
-[![REAPER WebRC + Lua Bridge](https://img.shields.io/badge/REAPER-WebRC%20%2B%20Lua%20Bridge%20v2.10-FFB300?style=flat-square)](reaper_script/ReaMix_Bridge.lua)
+[![REAPER WebRC + Lua Bridge](https://img.shields.io/badge/REAPER-WebRC%20%2B%20Lua%20Bridge%20v2.11-FFB300?style=flat-square)](reaper_script/ReaMix_Bridge.lua)
 
 <br />
 
@@ -66,8 +66,13 @@ En güncel derlenmiş sürümleri doğrudan GitHub Releases üzerinden tek tıkl
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
-      <img src="docs/images/android-inputs-qr.png" alt="Ses/MIDI Giriş Seçici ve QR Hızlı Bağlantı" width="70%" />
+    <td width="50%" align="center">
+      <img src="docs/images/android-deck.png" alt="Analog Studio Deck ve Solo Kayıt Kabini" width="100%" />
+      <br />
+      <strong>Studio Deck &amp; Solo Kayıt Kabini</strong> — Işıklı donanım pad matrisi (<code>REC BOOTH</code>, <code>SESSION</code>, 12 <code>CUSTOM</code> pad), tek dokunuşla <code>Save &amp; New Take</code>, canlı Tally ve stereo LED VU
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/images/android-inputs-qr.png" alt="Ses/MIDI Giriş Seçici ve QR Hızlı Bağlantı" width="100%" />
       <br />
       <strong>Ses/MIDI Giriş Seçici &amp; QR Eşleştirme</strong> — Mono/Stereo veya MIDI cihaz/kanal atama ve PC QR koduyla 1 saniyede bağlantı
     </td>
@@ -95,12 +100,13 @@ En güncel derlenmiş sürümleri doğrudan GitHub Releases üzerinden tek tıkl
 
 ## Öne Çıkan Özellikler
 
+- **Analog Studio Deck & Solo Kayıt Kabini (`DECK` Modu + `Save & New Take`):** Solo vokal ve enstrüman kayıtları için tasarlanmış üçüncü çalışma alanı (`MIXER | TIMELINE | DECK`): füme camlı canlı Kayıt Tally göstergesi (`● REC • TAKE #N`), otomatik algılanan Record-Armed kanal şeridi ve 60fps yatay stereo LED VU metre, tek dokunuşla Giriş Seçici, `OFF / ON / AUTO` Record Monitor döngüsü, Armed + Master hızlı faderlar, otomatik ekran uyanık tutma (Wake Lock) ve 3 ışıklı donanım pad sayfası: **`REC BOOTH`** (PC penceresiz `STOP & SAVE`, güvenli +120ms gecikmeli `SAVE & NEW TAKE` take yığma, `DELETE & RETAKE`, canlı senkronlu `METRONOME` / `PRE-ROLL` / `REC MODE` LED'leri, take seçme ve marker kontrolleri), **`SESSION`** (Proje Kaydet, Tap Tempo, Otomasyon Override, Un-Solo/Un-Mute All) ve **`CUSTOM`** (32 hazır REAPER eylemi veya herhangi bir sayısal / `_SWS_` / `_RS` komutuyla özelleştirilebilir 12 kalıcı pad).
 - **Tam Ekran Analog Stüdyo Mikseri, LED VU Metreler & Birebir Renk Senkronu:** Gerçek tam ekran (**Fullscreen Immersive Mode**) desteğiyle fırçalanmış metal gövdeli 3D faderlar, döner Pan potansiyometreleri, 20 segment LED VU metreler, Mute/Solo/Rec Arm tuşları, PC ↔ Uygulama arası işletim sisteminden bağımsız birebir **Kanal Rengi Senkronizasyonu** ve canlı **Rastgele Renk**, ışıklı **Kanal ve Global Otomasyon Modu** kontrolleri (`Trim/Read`, `Read`, `Touch`, `Write`, `Latch`, `Latch Preview`, `Global Override`), Send yönetimi ve sağa sabitlenebilir Master kanalı.
-- **Evrensel Parametrik EQ, 4096-pt Canlı RTA & Temiz İsimli Plugin Tarayıcısı:** Hem **ReaEQ** (`vst_chunk` Band Ekle/Sil) hem de üçüncü parti EQ'lar (**FabFilter Pro-Q 4/3**, **Kirchhoff-EQ**, **TDR Nova**, **Waves F6** vb.) arkasında otomatik kurulan sıfır gecikmeli **4096 noktalı 64 bant Canlı RTA Spektrum Analizörü** (`ReaMix_RTA.jsfx` v2.10 + `gmem`), birebir `freqToX` hizalama, bağımsız `-90..0 dBFS` ekseni, `PRE/POST` ve `+3 dB/okt` eğim kontrolü — ayrıca dosya yolu göstermeyen temiz plugin tarayıcısı ve GUID korumalı güvenli FX bypass.
+- **Evrensel Parametrik EQ, 4096-pt Canlı RTA & Temiz İsimli Plugin Tarayıcısı:** Hem **ReaEQ** (`vst_chunk` Band Ekle/Sil) hem de üçüncü parti EQ'lar (**FabFilter Pro-Q 4/3**, **Kirchhoff-EQ**, **TDR Nova**, **Waves F6** vb.) arkasında otomatik kurulan sıfır gecikmeli **4096 noktalı 64 bant Canlı RTA Spektrum Analizörü** (`ReaMix_RTA.jsfx` + `gmem`), birebir `freqToX` hizalama, bağımsız `-90..0 dBFS` ekseni, `PRE/POST` ve `+3 dB/okt` eğim kontrolü — ayrıca dosya yolu göstermeyen temiz plugin tarayıcısı ve GUID korumalı güvenli FX bypass.
 - **Grafiksel Dinamik Görselleştiriciler (Kompresör, Gate, Limiter):** ReaComp, ReaGate, ReaLimit, FabFilter Pro-C/G/L, SSL/1176/LA-2A ve benzeri eklentiler için canlı akan giriş + yerel `GainReduction_dB` osiloskobu, **sürüklenebilir Threshold çizgisi**, etkileşimli Transfer Eğrisi, 16 segment GR LED metre ve analog döner düğmeler.
-- **HD Bipolar Stereo/Mono Dalga Formlu Timeline, Marker/Region Yönetimi & Mobil Kayıt Onayı:** Yakınlaştırmaya uyumlu REAPER tarzı bipolar Mono ve Stereo L/R dalga formları, MIDI nota önizlemeleri, klip kazanç etiketleri, tam **Marker & Region Ekleme/Düzenleme/Silme**, `MM:SS.mmm` + `Bars.Beats` zaman göstergesi, **TAP TEMPO** ve PC kayıt sonrası penceresini atlayarak doğrudan telefondan `KAYDET / SİL / YENİDEN AL` imkanı.
+- **HD Bipolar Stereo/Mono Dalga Formlu Timeline, Marker/Region Yönetimi & Mobil Kayıt Onayı:** Yakınlaştırmaya uyumlu REAPER tarzı bipolar Mono ve Stereo L/R dalga formları, MIDI nota önizlemeleri, klip kazanç etiketleri, tam **Marker & Region Ekleme/Düzenleme/Silme**, `MM:SS.mmm` + `Bars.Beats` zaman göstergesi, **TAP TEMPO** ve PC kayıt sonrası penceresini atlayarak doğrudan telefondan `SAVE / NEW TAKE / RETAKE / DISCARD` imkanı.
 - **Ses (Mono/Stereo) ve MIDI Kanal Giriş Seçimi:** Kanal şeritlerinde tek dokunuşla açılan giriş çipleri, Track Inspector üzerinde Recording Input + Record Monitor (`Off` / `On` / `Auto`) seçimi ve donanım Audio Mono, Audio Stereo (opsiyonel örtüşen çiftlerle), **All MIDI Inputs**, **Virtual MIDI Keyboard**, fiziksel MIDI cihazları ve `1–16` / `All` MIDI kanal desteği.
-- **Tek Tık Windows PC Companion (`ReaMix PC Companion`):** Standart (`%APPDATA%\REAPER`) veya Portable REAPER kurulumlarını otomatik bulur, REAPER açıkken `reaper.ini` yazımını engelleyen güvenlik koruması sunar, değişiklik öncesi `ReaMix_Backups\` içine zaman damgalı yedek alır, `reaper.ini` dosyasını satır bazında bozmadan günceller, SWS gerektirmeden `Scripts\__startup.lua` ile `ReaMix_Bridge.lua` (v2.10) otomatik başlatmayı kurar, isteğe bağlı Windows Güvenlik Duvarı kuralı ekler ve tek tıkla **Uninstall / Revert** geri alma özelliği sunar.
+- **Tek Tık Windows PC Companion (`ReaMix PC Companion`):** Standart (`%APPDATA%\REAPER`) veya Portable REAPER kurulumlarını otomatik bulur, REAPER açıkken `reaper.ini` yazımını engelleyen güvenlik koruması sunar, değişiklik öncesi `ReaMix_Backups\` içine zaman damgalı yedek alır, `reaper.ini` dosyasını satır bazında bozmadan günceller, SWS gerektirmeden `Scripts\__startup.lua` ile `ReaMix_Bridge.lua` (v2.11) otomatik başlatmayı kurar, isteğe bağlı Windows Güvenlik Duvarı kuralı ekler ve tek tıkla **Uninstall / Revert** geri alma özelliği sunar.
 - **1 Saniyede QR Kodla Bağlantı:** CameraX + cihaz içi Google ML Kit barkod tarama (`reamix://connect?...`) ile IP adresi, port ve isteğe bağlı kullanıcı bilgilerini tek taramada otomatik doldurur.
 - **Opsiyonel USB Ultra Düşük Gecikme Modu (~2–5 ms RTT):** PC Companion içinde tek tıkla Google Platform-Tools ADB kurucusu ve arka planda çalışan otomatik USB ters tünel servisi (`adb reverse tcp:8080 tcp:8080`), ayrıca USB Tethering otomatik tarama ve bağlantı koparsa Wi-Fi'ye otomatik geçiş desteği.
 - **Tamamen Yerel ve Gizlilik Odaklı:** Tüm iletişim yalnızca kendi yerel Wi-Fi ağınızda veya USB bağlantısında kalır; reklam, izleme (analytics) veya harici sunucu bulunmaz ve QR kamera taraması tamamen cihaz üzerinde gerçekleşir.
@@ -110,7 +116,7 @@ En güncel derlenmiş sürümleri doğrudan GitHub Releases üzerinden tek tıkl
 ## 3 Adımda Başla
 
 1. **REAPER’ı Tek Tıkla Hazırlayın (Windows):**
-   [`ReaMix_Companion.exe`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe) uygulamasını indirip çalıştırın. REAPER kapalıyken **Apply Configuration to REAPER** butonuna basın, ardından **Launch REAPER** ile REAPER'ı açın (üst çubukta yeşil **WebRC** ve **Bridge v2.10** bildirimlerini görün).
+   [`ReaMix_Companion.exe`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Companion.exe) uygulamasını indirip çalıştırın. REAPER kapalıyken **Apply Configuration to REAPER** butonuna basın, ardından **Launch REAPER** ile REAPER'ı açın (üst çubukta yeşil **WebRC** ve **Bridge v2.11** bildirimlerini görün).
 2. **Android Uygulamasını Kurun:**
    [`ReaMix_Remote.apk`](https://github.com/yagizsen0/ReaMix-Suite/releases/latest/download/ReaMix_Remote.apk) dosyasını Android 8.0+ telefon veya tabletinize indirip kurun.
 3. **QR Kod Okutun veya USB Kablosunu Takın:**
@@ -131,7 +137,7 @@ ReaMix-Suite/
 │   ├── ui/                  # Stüdyo karanlık arayüz ve Windows Sistem Tepsisi
 │   ├── packaging/           # PyInstaller build_exe.bat & Inno Setup ReaMix_Setup.iss
 │   └── tests/               # Python birim testleri
-├── reaper_script/           # ReaMix_Bridge.lua (v2.10) + ReaMix_RTA.jsfx (4096-pt gmem RTA)
+├── reaper_script/           # ReaMix_Bridge.lua (v2.11) + ReaMix_RTA.jsfx (4096-pt gmem RTA)
 ├── branding/                # Ana SVG logo, ikon üretim hattı ve ekran görüntüsü betikleri
 ├── docs/                    # GitHub görselleri (docs/images/) ve sürüm notu şablonları
 ├── scripts/                 # Keystore oluşturma ve GitHub Release paketleme betikleri

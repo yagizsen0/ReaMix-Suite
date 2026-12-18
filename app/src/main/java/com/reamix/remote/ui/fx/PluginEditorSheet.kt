@@ -514,7 +514,7 @@ fun PluginEditorSheet(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Outdated ReaMix_Bridge.lua detected (${bridgeState.version ?: "legacy"}). Update to v2.10 in REAPER for Accurate 4096-pt RTA, Safe FX Bypass & HD Timeline Waveforms.",
+                            text = "Outdated ReaMix_Bridge.lua detected (${bridgeState.version ?: "legacy"}). Update to v2.11 in REAPER for Save & New Take, Studio Deck Actions, Accurate 4096-pt RTA & Safe FX Bypass.",
                             color = StudioColors.SoloActive,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,

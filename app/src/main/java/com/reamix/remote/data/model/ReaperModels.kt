@@ -342,7 +342,11 @@ data class BridgeState(
     val heartbeat: Long? = null,
     val trackAutomationModes: Map<Int, TrackAutomationMode> = emptyMap(),
     val globalAutomationOverride: GlobalAutomationOverride = GlobalAutomationOverride.OFF,
-    val trackColors: Map<Int, Long?> = emptyMap()
+    val trackColors: Map<Int, Long?> = emptyMap(),
+    val isMetronomeOn: Boolean? = null,
+    val isPreRollRecOn: Boolean = false,
+    val recordMode: ReaperRecordMode = ReaperRecordMode.NORMAL,
+    val sessionTakeNumber: Int = 1
 ) {
     val isOutdated: Boolean
         get() = isOnline && !isVersionAtLeast(MIN_REQUIRED_VERSION)
@@ -363,7 +367,7 @@ data class BridgeState(
     }
 
     companion object {
-        const val MIN_REQUIRED_VERSION = "2.10"
+        const val MIN_REQUIRED_VERSION = "2.11"
     }
 }
 
@@ -712,6 +716,11 @@ object BridgeCommandBuilder {
         "$seqId|DELETE_MARKER|$enumIndex"
 
     fun stopRecRetake(seqId: Long): String = "$seqId|STOP_REC_RETAKE"
+
+    fun stopRecNewTake(seqId: Long): String = "$seqId|STOP_REC_NEW_TAKE"
+
+    fun runAction(seqId: Long, actionIdOrName: String): String =
+        "$seqId|RUN_ACTION|${sanitizeArg(actionIdOrName)}"
 
     private fun normalizeColorArg(hexColorOrDefault: String): String {
         val cleaned = hexColorOrDefault.trim().uppercase(java.util.Locale.US)

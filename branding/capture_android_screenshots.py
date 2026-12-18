@@ -73,8 +73,8 @@ METER_YELLOW_OFF = QColor("#292416")
 METER_RED_OFF = QColor("#2B1618")
 
 
-def font(size: int, bold: bool = False, mono: bool = False) -> QFont:
-    f = QFont("Consolas" if mono else "Segoe UI", size)
+def font(size: int | float, bold: bool = False, mono: bool = False) -> QFont:
+    f = QFont("Consolas" if mono else "Segoe UI", int(round(size)))
     f.setWeight(QFont.Weight.Bold if bold else QFont.Weight.Medium)
     return f
 
@@ -373,20 +373,20 @@ def draw_top_meter_bridge(
     p.setFont(font(11, True, True))
     p.drawText(QRectF(50, 16, 102, 46), Qt.AlignmentFlag.AlignVCenter, "USB • 3 ms")
 
-    # Rack-mount Mode Switcher (MIXER | TIMELINE)
-    draw_recessed_glass(p, QRectF(168, 16, 186, 46), 6.0, BORDER, 1.2)
-    m_active = active_mode == "MIXER"
-    draw_backlit_btn(p, QRectF(173, 21, 86, 36), "MIXER", m_active, CYAN, 10)
-    draw_backlit_btn(p, QRectF(263, 21, 86, 36), "TIMELINE", not m_active, CYAN, 10)
+    # Rack-mount Mode Switcher (MIXER | TIMELINE | DECK)
+    draw_recessed_glass(p, QRectF(164, 16, 200, 46), 6.0, BORDER, 1.2)
+    draw_backlit_btn(p, QRectF(168, 21, 58, 36), "MIXER", active_mode == "MIXER", LED_AMBER, 9)
+    draw_backlit_btn(p, QRectF(228, 21, 72, 36), "TIMELINE", active_mode == "TIMELINE", LED_AMBER, 9)
+    draw_backlit_btn(p, QRectF(302, 21, 58, 36), "DECK", active_mode == "DECK", LED_AMBER, 9)
 
     # Smoked-Glass Meter Bridge Timecode Display (Warm Amber / Emerald LED)
-    draw_recessed_glass(p, QRectF(368, 12, 200, 54), 7.0, BORDER, 1.4)
-    p.setPen(GREEN if active_mode == "MIXER" else LED_AMBER)
+    draw_recessed_glass(p, QRectF(372, 12, 198, 54), 7.0, BORDER, 1.4)
+    p.setPen(CRIMSON if active_mode == "DECK" else (GREEN if active_mode == "MIXER" else LED_AMBER))
     p.setFont(font(16, True, True))
-    p.drawText(QRectF(374, 14, 188, 30), Qt.AlignmentFlag.AlignCenter, timecode)
+    p.drawText(QRectF(378, 14, 186, 30), Qt.AlignmentFlag.AlignCenter, timecode)
     p.setPen(QColor(255, 183, 77, 195))
     p.setFont(font(9, True, True))
-    p.drawText(QRectF(374, 44, 188, 18), Qt.AlignmentFlag.AlignCenter, bars_beats)
+    p.drawText(QRectF(378, 44, 186, 18), Qt.AlignmentFlag.AlignCenter, bars_beats)
 
     # Chunky Tape-Machine Hardware Transport Keys with Individual Round LED Dots
     btns = [
@@ -1925,6 +1925,289 @@ def render_android_dynamics() -> QImage:
     return img
 
 
+def render_android_deck() -> QImage:
+    """Renders v2.3.0 Analog Studio Stream Deck & Solo Recording Booth (`DeckScreen.kt`)."""
+    W, H = 1600, 900
+    img = QImage(W, H, QImage.Format.Format_RGBA8888)
+    img.fill(BG)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+    draw_top_meter_bridge(p, W, active_mode="DECK", timecode="00:24.812", bars_beats="BAR 13.2.00")
+
+    # Live Recording Quick-Bar below Meter Bridge
+    qbar = QRectF(0, 80, W, 42)
+    draw_rounded_box(p, qbar, 0.0, QColor("#1F0E12"), QColor(255, 23, 68, 210), 1.4)
+    draw_led_dot(p, 26, 101, 5.2, CRIMSON, True)
+    p.setPen(CRIMSON)
+    p.setFont(font(11, True, True))
+    p.drawText(QRectF(40, 80, 195, 42), Qt.AlignmentFlag.AlignVCenter, "REC 00:24.812")
+    p.setPen(CYAN)
+    p.drawText(QRectF(230, 80, 120, 42), Qt.AlignmentFlag.AlignVCenter, "• TAKE #3")
+    p.setPen(TXT_SEC)
+    p.drawText(QRectF(352, 80, 100, 42), Qt.AlignmentFlag.AlignVCenter, "• 1 ARM")
+
+    chips = [
+        ("SAVE", GREEN, 1138, 92),
+        ("NEW TAKE", CYAN, 1240, 120),
+        ("RETAKE", LED_AMBER, 1370, 102),
+        ("DISCARD", RED, 1482, 104),
+    ]
+    for lbl, col, cx, cw in chips:
+        r = QRectF(cx, 87, cw, 28)
+        draw_rounded_box(p, r, 5.0, QColor(col.red(), col.green(), col.blue(), 48), col, 1.3)
+        p.setPen(col)
+        p.setFont(font(9.5, True, True))
+        p.drawText(r, Qt.AlignmentFlag.AlignCenter, lbl)
+
+    # Walnut Wood Side-Cheeks (far left & right)
+    draw_walnut_cheek(p, QRectF(0, 124, 14, H - 124), is_left=True)
+    draw_walnut_cheek(p, QRectF(W - 14, 124, 14, H - 124), is_left=False)
+
+    # LEFT COLUMN (34%): Booth Tally, Armed Track, Stereo LED VU, Quick Faders
+    left_rect = QRectF(24, 136, 514, H - 148)
+    draw_brushed_metal(p, left_rect, 10.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+
+    # 1. Smoked-Glass Booth Tally LED Window
+    tally_rect = QRectF(left_rect.left() + 14, left_rect.top() + 14, left_rect.width() - 28, 152)
+    draw_recessed_glass(p, tally_rect, 8.0, CRIMSON, 1.8)
+    draw_hex_screw(p, tally_rect.left() + 14, tally_rect.top() + 16, 4.0)
+    draw_led_dot(p, tally_rect.left() + 34, tally_rect.top() + 26, 6.2, CRIMSON, True)
+    p.setPen(CRIMSON)
+    p.setFont(font(12, True, True))
+    p.drawText(QRectF(tally_rect.left() + 48, tally_rect.top() + 12, 260, 28), Qt.AlignmentFlag.AlignVCenter, "● REC • TAKE #3")
+
+    # WAKE pill
+    wake_r = QRectF(tally_rect.right() - 86, tally_rect.top() + 13, 74, 24)
+    draw_rounded_box(p, wake_r, 5.0, QColor(0, 230, 118, 42), GREEN, 1.2)
+    p.setPen(GREEN)
+    p.setFont(font(8.5, True, True))
+    p.drawText(wake_r, Qt.AlignmentFlag.AlignCenter, "☀ WAKE")
+
+    p.setPen(CRIMSON)
+    p.setFont(font(30, True, True))
+    p.drawText(QRectF(tally_rect.left() + 16, tally_rect.top() + 44, tally_rect.width() - 32, 60), Qt.AlignmentFlag.AlignVCenter, "00:24.812")
+    p.setPen(TXT_SEC)
+    p.setFont(font(11, True, True))
+    p.drawText(QRectF(tally_rect.left() + 16, tally_rect.bottom() - 36, 220, 26), Qt.AlignmentFlag.AlignVCenter, "BAR 13.2.00")
+    p.setPen(CYAN)
+    p.drawText(QRectF(tally_rect.right() - 160, tally_rect.bottom() - 36, 144, 26), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "124.0 BPM")
+
+    # 2. Active Record-Armed Track Panel + Stereo LED VU
+    arm_rect = QRectF(left_rect.left() + 14, tally_rect.bottom() + 14, left_rect.width() - 28, 168)
+    draw_recessed_glass(p, arm_rect, 8.0, QColor("#E91E63"), 1.6)
+    draw_rounded_box(p, QRectF(arm_rect.left() + 12, arm_rect.top() + 14, 6, 32), 3.0, QColor("#E91E63"))
+    p.setPen(TXT_PRI)
+    p.setFont(font(13, True, True))
+    p.drawText(QRectF(arm_rect.left() + 26, arm_rect.top() + 14, 240, 32), Qt.AlignmentFlag.AlignVCenter, "#1 Lead Vocal  ▾")
+
+    # Input Chip, Monitor Cycle, Arm Button
+    in_r = QRectF(arm_rect.left() + 14, arm_rect.top() + 58, 118, 30)
+    draw_rounded_box(p, in_r, 5.0, QColor(41, 182, 246, 40), CYAN, 1.3)
+    p.setPen(CYAN)
+    p.setFont(font(9.5, True, True))
+    p.drawText(in_r, Qt.AlignmentFlag.AlignCenter, "⇥ IN 1 (MIC)")
+
+    mon_r = QRectF(in_r.right() + 10, arm_rect.top() + 58, 134, 30)
+    draw_rounded_box(p, mon_r, 5.0, QColor(255, 183, 77, 45), LED_AMBER, 1.3)
+    draw_led_dot(p, mon_r.left() + 14, mon_r.center().y(), 4.0, LED_AMBER, True)
+    p.setPen(LED_AMBER)
+    p.drawText(QRectF(mon_r.left() + 24, mon_r.top(), mon_r.width() - 28, mon_r.height()), Qt.AlignmentFlag.AlignVCenter, "MON: AUTO")
+
+    draw_backlit_btn(p, QRectF(arm_rect.right() - 52, arm_rect.top() + 14, 38, 32), "R", True, CRIMSON, 11)
+
+    # Horizontal Stereo Segmented LED VU Meter
+    vu_y = arm_rect.bottom() - 54
+    p.setPen(TXT_MUT)
+    p.setFont(font(8.5, True, True))
+    p.drawText(QRectF(arm_rect.left() + 12, vu_y, 44, 38), Qt.AlignmentFlag.AlignVCenter, "IN VU")
+    vu_box = QRectF(arm_rect.left() + 58, vu_y, arm_rect.width() - 122, 38)
+    draw_rounded_box(p, vu_box, 4.0, SLOT, BORDER, 1.0)
+    segs = 24
+    seg_w = (vu_box.width() - 10 - (segs - 1) * 3.0) / segs
+    for row_i, lit_n in enumerate((19, 17)):
+        sy = vu_box.top() + 5 + row_i * 15
+        for s in range(segs):
+            frac = (s + 1) / segs
+            if frac > 0.88:
+                col_on, col_off = CRIMSON, METER_RED_OFF
+            elif frac > 0.72:
+                col_on, col_off = AMBER, METER_YELLOW_OFF
+            else:
+                col_on, col_off = GREEN, METER_GREEN_OFF
+            is_on = s < lit_n or s == lit_n + 1
+            draw_rounded_box(p, QRectF(vu_box.left() + 5 + s * (seg_w + 3.0), sy, seg_w, 11), 1.5, col_on if is_on else col_off)
+    clip_r = QRectF(vu_box.right() + 8, vu_y + 7, 46, 24)
+    draw_rounded_box(p, clip_r, 4.0, METER_RED_OFF, BORDER, 1.0)
+    p.setPen(TXT_MUT)
+    p.setFont(font(8, True, True))
+    p.drawText(clip_r, Qt.AlignmentFlag.AlignCenter, "CLIP")
+
+    # 3. Quick Horizontal Analog Faders (Armed Track + Master Monitor)
+    def draw_h_fader(rect: QRectF, title: str, db_txt: str, pos: float, is_master: bool) -> None:
+        draw_recessed_glass(p, rect, 7.0, BORDER, 1.2)
+        p.setPen(QColor("#FF6659") if is_master else TXT_SEC)
+        p.setFont(font(9.5, True, True))
+        p.drawText(QRectF(rect.left() + 12, rect.top() + 8, 260, 22), Qt.AlignmentFlag.AlignVCenter, title)
+        p.setPen(LED_AMBER if is_master else TXT_PRI)
+        p.drawText(QRectF(rect.right() - 110, rect.top() + 8, 98, 22), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, db_txt)
+
+        tr_l, tr_r = rect.left() + 26, rect.right() - 26
+        tr_y = rect.top() + 56
+        draw_rounded_box(p, QRectF(tr_l, tr_y - 4, tr_r - tr_l, 8), 3.0, QColor("#040507"))
+        unity_x = tr_l + 0.716 * (tr_r - tr_l)
+        p.setPen(QPen(LED_AMBER, 1.6))
+        p.drawLine(QPointF(unity_x, tr_y - 16), QPointF(unity_x, tr_y + 16))
+        cx = tr_l + pos * (tr_r - tr_l)
+        fill_col = QColor("#D32F2F") if is_master else CYAN
+        draw_rounded_box(p, QRectF(tr_l, tr_y - 4, cx - tr_l, 8), 3.0, QColor(fill_col.red(), fill_col.green(), fill_col.blue(), 175))
+        cap = QRectF(cx - 18, tr_y - 15, 36, 30)
+        cap_g = QLinearGradient(cap.left(), cap.top(), cap.left(), cap.bottom())
+        if is_master:
+            cap_g.setColorAt(0.0, QColor("#FF6659"))
+            cap_g.setColorAt(0.5, QColor("#D32F2F"))
+            cap_g.setColorAt(1.0, QColor("#5D0C0C"))
+        else:
+            cap_g.setColorAt(0.0, QColor("#DDDAD1"))
+            cap_g.setColorAt(0.5, QColor("#9399A3"))
+            cap_g.setColorAt(1.0, QColor("#474C55"))
+        draw_rounded_box(p, cap, 4.0, QBrush(cap_g), OUTER_SHADOW, 1.0)
+        p.setPen(QPen(QColor("#FFFFFF"), 2.0))
+        p.drawLine(QPointF(cx, cap.top() + 3), QPointF(cx, cap.bottom() - 3))
+
+    f1_rect = QRectF(left_rect.left() + 14, arm_rect.bottom() + 16, left_rect.width() - 28, 94)
+    draw_h_fader(f1_rect, "TRACK #1 LEVEL  (LEAD VOCAL)", "-1.8 dB", 0.67, False)
+    f2_rect = QRectF(left_rect.left() + 14, f1_rect.bottom() + 12, left_rect.width() - 28, 94)
+    draw_h_fader(f2_rect, "MASTER MONITOR", "0.0 dB", 0.716, True)
+
+    # Booth Quick Tip Footer inside left column
+    tip_rect = QRectF(left_rect.left() + 14, f2_rect.bottom() + 14, left_rect.width() - 28, left_rect.bottom() - f2_rect.bottom() - 28)
+    draw_recessed_glass(p, tip_rect, 7.0, BORDER, 1.0)
+    p.setPen(TXT_MUT)
+    p.setFont(font(9, True, True))
+    p.drawText(QRectF(tip_rect.left() + 12, tip_rect.top() + 10, tip_rect.width() - 24, 22), Qt.AlignmentFlag.AlignVCenter, "STUDIO DECK v2.3.0  •  BRIDGE v2.11")
+    p.setPen(TXT_SEC)
+    p.setFont(font(9.5, False))
+    p.drawText(
+        QRectF(tip_rect.left() + 12, tip_rect.top() + 34, tip_rect.width() - 24, 56),
+        Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
+        "Zero-popup solo take stacking, synced Metronome / Pre-Roll / Record Mode LEDs & 12 customizable SWS/REAPER macro pads.",
+    )
+
+    # Vertical divider rail
+    p.setPen(QPen(BORDER, 2.0))
+    p.drawLine(550, 136, 550, H - 12)
+
+    # RIGHT COLUMN (66%): Page Tabs + Illuminated Hardware Pad Matrix
+    right_l = 564.0
+    right_w = W - 24.0 - right_l
+
+    # Page Tabs Bar (REC BOOTH | SESSION | CUSTOM)
+    tabs_bar = QRectF(right_l, 136, right_w, 56)
+    draw_brushed_metal(p, tabs_bar, 8.0, CHASSIS_HI, CHASSIS_MID, STRIP)
+    tab_defs = [
+        ("REC BOOTH", CRIMSON, True),
+        ("SESSION", LED_AMBER, False),
+        ("CUSTOM (12 PADS)", CYAN, False),
+    ]
+    tw = (tabs_bar.width() - 24) / 3.0
+    for idx, (tlbl, tcol, tsel) in enumerate(tab_defs):
+        tr = QRectF(tabs_bar.left() + 8 + idx * (tw + 4), tabs_bar.top() + 8, tw, 40)
+        bg_c = QColor(tcol.red(), tcol.green(), tcol.blue(), 52) if tsel else SLOT
+        draw_rounded_box(p, tr, 6.0, bg_c, tcol if tsel else BORDER, 1.5 if tsel else 1.0)
+        draw_led_dot(p, tr.left() + 20, tr.center().y(), 4.5, tcol, tsel)
+        p.setPen(tcol if tsel else TXT_SEC)
+        p.setFont(font(11, True, True))
+        p.drawText(QRectF(tr.left() + 30, tr.top(), tr.width() - 36, tr.height()), Qt.AlignmentFlag.AlignCenter, tlbl)
+
+    def draw_deck_pad(rect: QRectF, symbol: str, title: str, subtitle: str, accent: QColor, active: bool, hero: bool) -> None:
+        if active:
+            draw_rounded_box(p, rect.adjusted(-3, -3, 3, 3), 12.0, QColor(accent.red(), accent.green(), accent.blue(), 64))
+        outer_g = QLinearGradient(rect.left(), rect.top(), rect.left(), rect.bottom())
+        outer_g.setColorAt(0.0, QColor("#2B2F37"))
+        outer_g.setColorAt(0.5, QColor("#191C21"))
+        outer_g.setColorAt(1.0, QColor("#0E1014"))
+        draw_rounded_box(p, rect, 10.0, QBrush(outer_g), accent if (active or hero) else BORDER, 2.0 if active else (1.5 if hero else 1.1))
+
+        inner = rect.adjusted(5, 5, -5, -5)
+        in_g = QLinearGradient(inner.left(), inner.top(), inner.left(), inner.bottom())
+        if active:
+            in_g.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 95))
+            in_g.setColorAt(0.55, QColor(accent.red(), accent.green(), accent.blue(), 42))
+            in_g.setColorAt(1.0, QColor("#101318"))
+        elif hero:
+            in_g.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 50))
+            in_g.setColorAt(1.0, QColor("#0E1014"))
+        else:
+            in_g.setColorAt(0.0, QColor("#232730"))
+            in_g.setColorAt(1.0, QColor("#0F1115"))
+        draw_rounded_box(p, inner, 7.0, QBrush(in_g), QColor(accent.red(), accent.green(), accent.blue(), 170) if active else QColor(255, 255, 255, 16), 1.0)
+
+        draw_led_dot(p, inner.right() - 14, inner.top() + 14, 5.2 if hero else 4.4, accent, active or hero)
+
+        # Icon glyph
+        p.setPen(accent if (active or hero) else QColor(accent.red(), accent.green(), accent.blue(), 225))
+        p.setFont(font(22 if hero else 18, True))
+        p.drawText(QRectF(inner.left(), inner.top() + (16 if hero else 14), inner.width(), 38), Qt.AlignmentFlag.AlignCenter, symbol)
+
+        # Label
+        p.setPen(QColor("#FFFFFF") if active else TXT_PRI)
+        p.setFont(font(12 if hero else 11, True, True))
+        p.drawText(QRectF(inner.left() + 6, inner.top() + (62 if hero else 58), inner.width() - 12, 26), Qt.AlignmentFlag.AlignCenter, title)
+
+        # Subtitle
+        if subtitle:
+            p.setPen(accent if active else TXT_SEC)
+            p.setFont(font(9.5, True, True))
+            p.drawText(QRectF(inner.left() + 6, inner.bottom() - 32, inner.width() - 12, 22), Qt.AlignmentFlag.AlignCenter, subtitle)
+
+    # HERO RECORDING ROW (4 tall pads)
+    hero_y = tabs_bar.bottom() + 12
+    hero_h = 138.0
+    hero_gap = 10.0
+    hero_w = (right_w - hero_gap * 3) / 4.0
+    hero_specs = [
+        ("●", "RECORD", "TAKE #3", CRIMSON, True),
+        ("✓", "STOP & SAVE", "NO PC POPUP", GREEN, True),
+        ("⧉", "SAVE & NEW TAKE", "ROLL #4", CYAN, True),
+        ("↺", "DELETE & RETAKE", "RESTART #3", AMBER, False),
+    ]
+    for i, (sym, lbl, sub, col, act) in enumerate(hero_specs):
+        r = QRectF(right_l + i * (hero_w + hero_gap), hero_y, hero_w, hero_h)
+        draw_deck_pad(r, sym, lbl, sub, col, act, hero=True)
+
+    # 4 x 3 CONTROL PAD GRID
+    grid_y = hero_y + hero_h + 12
+    grid_h = H - 14 - grid_y
+    pad_gap = 10.0
+    pad_w = (right_w - pad_gap * 3) / 4.0
+    pad_h = (grid_h - pad_gap * 2) / 3.0
+
+    ctrl_specs = [
+        ("▶", "PLAY / STOP", "SPACE", GREEN, False),
+        ("↻", "LOOP", "ON", CYAN, True),
+        ("◷", "METRONOME", "CLICK ON", LED_AMBER, True),
+        ("⏱", "PRE-ROLL", "REC ON", CYAN, True),
+        ("▤", "REC MODE", "TIME PUNCH", LED_AMBER, True),
+        ("⏮", "PREV TAKE", "COMPING", CYAN, False),
+        ("⏭", "NEXT TAKE", "COMPING", CYAN, False),
+        ("✕", "DEL TAKE", "CONFIRM", RED, False),
+        ("◀", "◀ MARKER", "JUMP PREV", TXT_PRI, False),
+        ("⚑", "+ MARKER", "DROP HERE", GREEN, False),
+        ("▶", "MARKER ▶", "JUMP NEXT", TXT_PRI, False),
+        ("↶", "UNDO", "CTRL+Z", LED_AMBER, False),
+    ]
+    for idx, (sym, lbl, sub, col, act) in enumerate(ctrl_specs):
+        row = idx // 4
+        col_i = idx % 4
+        r = QRectF(right_l + col_i * (pad_w + pad_gap), grid_y + row * (pad_h + pad_gap), pad_w, pad_h)
+        draw_deck_pad(r, sym, lbl, sub, col, act, hero=False)
+
+    p.end()
+    return img
+
+
 def render_feature_banner(mixer_img: QImage, eq_img: QImage) -> QImage:
     """Renders 1024x500 Analog Console hero banner for docs/images/banner.png."""
     W, H = 1024, 500
@@ -1976,7 +2259,7 @@ def render_feature_banner(mixer_img: QImage, eq_img: QImage) -> QImage:
     p.drawText(QRectF(152, 74, 360, 46), Qt.AlignmentFlag.AlignVCenter, "ReaMix Remote")
     p.setPen(CYAN)
     p.setFont(font(9, True, True))
-    p.drawText(QRectF(154, 122, 340, 20), Qt.AlignmentFlag.AlignVCenter, "v2.2.1  •  ANALOG CONSOLE & LIVE RTA")
+    p.drawText(QRectF(154, 122, 340, 20), Qt.AlignmentFlag.AlignVCenter, "v2.3.0  •  ANALOG CONSOLE & STUDIO DECK")
 
     # Tagline & description
     p.setPen(TXT_PRI)
@@ -1987,13 +2270,13 @@ def render_feature_banner(mixer_img: QImage, eq_img: QImage) -> QImage:
     p.drawText(
         QRectF(44, 210, 444, 68),
         Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
-        "4096-pt Live RTA behind every EQ, Dynamics Visualizers, REAPER-style Stereo/Mono HD Waveforms, 3D Console Faders & 1-second QR/USB pairing.",
+        "Studio Deck & Save-and-New-Take comping, 4096-pt Live RTA behind every EQ, Dynamics Visualizers, HD Waveforms & 1-second QR/USB pairing.",
     )
 
     # 2x2 Hardware LED Feature Pills
     pills = [
-        (44, 304, "4096-PT RTA & EQ", CYAN),
-        (246, 304, "DYNAMICS VISUALIZER", GREEN),
+        (44, 304, "STUDIO DECK & TAKES", CRIMSON),
+        (246, 304, "4096-PT RTA & EQ", CYAN),
         (44, 356, "HD STEREO WAVEFORMS", LED_AMBER),
         (246, 356, "WI-FI QR & USB ~3ms", PHOSPHOR),
     ]
@@ -2063,18 +2346,20 @@ def main() -> int:
         if fpath.is_file():
             QFontDatabase.addApplicationFont(str(fpath))
     mixer_img = render_android_mixer()
+    deck_img = render_android_deck()
     eq_img = render_android_reaeq()
     dynamics_img = render_android_dynamics()
     timeline_img = render_android_timeline()
     inputs_img = render_android_inputs_qr()
 
     save_qimage(mixer_img, "android-mixer")
+    save_qimage(deck_img, "android-deck")
     save_qimage(eq_img, "android-reaeq")
     save_qimage(dynamics_img, "android-dynamics")
     save_qimage(timeline_img, "android-timeline")
     save_qimage(inputs_img, "android-inputs-qr")
 
-    banner_img = render_feature_banner(mixer_img, eq_img)
+    banner_img = render_feature_banner(deck_img, eq_img)
     if DOCS_IMG_DIR.exists():
         banner_path = DOCS_IMG_DIR / "banner.png"
         banner_img.save(str(banner_path), "PNG")

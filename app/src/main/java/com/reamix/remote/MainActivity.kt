@@ -26,6 +26,7 @@ import com.reamix.remote.ui.theme.ReaMixTheme
 import com.reamix.remote.ui.theme.applyImmersiveMode
 import com.reamix.remote.viewmodel.AppScreen
 import com.reamix.remote.viewmodel.MixerViewModel
+import com.reamix.remote.viewmodel.WorkspaceMode
 
 class MainActivity : ComponentActivity() {
 
@@ -77,9 +78,13 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            // Keep screen awake during mixing sessions if enabled in settings
-            LaunchedEffect(uiState.settings.keepScreenOn) {
-                if (uiState.settings.keepScreenOn) {
+            // Keep screen awake during mixing sessions if enabled in settings, or automatically in Deck Mode
+            val keepAwake = uiState.settings.keepScreenOn ||
+                (uiState.currentScreen == AppScreen.MIXER &&
+                    uiState.workspaceMode == WorkspaceMode.DECK &&
+                    uiState.deckWakeLockEnabled)
+            LaunchedEffect(keepAwake) {
+                if (keepAwake) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

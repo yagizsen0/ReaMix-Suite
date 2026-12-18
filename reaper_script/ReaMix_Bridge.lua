@@ -1,15 +1,17 @@
--- ReaMix_Bridge.lua (v2.10)
+-- ReaMix_Bridge.lua (v2.11)
 -- Companion background ReaScript for ReaMix Remote (Android)
 -- Communicates over REAPER's existing built-in Web Control Interface (WebRC)
 -- using native EXTSTATE commands — zero extra network ports or servers required.
 --
--- Features (v2.10):
+-- Features (v2.11):
+--   - One-Tap "Save & New Take" (STOP_REC_NEW_TAKE) + Safe 120ms Deferred Restart Queue for reliable WAV close
+--   - Booth / Deck Live State Telemetry in state EXTSTATE ("met", "pre", "rm", "tk" take counter)
+--   - Universal REAPER Action Runner (RUN_ACTION supporting numeric Action IDs & _SWS_/_RS named commands)
 --   - Bulletproof User-Index & GUID FX Resolution (RTA never shifts indices or breaks FX bypass)
 --   - Accurate 4096-pt Complex FFT 64-band Log RTA (auto-upgraded ReaMix_RTA.jsfx v2.10 + gmem)
 --   - Viewport-Aware High-Resolution Bipolar Mono/Stereo Timeline Waveforms (GET_TIMELINE_PEAKS)
 --   - Core Dynamics Plugin Detection & Calibration (Compressor, Gate, Limiter + native GainReduction_dB)
 --   - Complete Marker & Region CRUD (GET_MARKERS, ADD_MARKER, ADD_REGION, EDIT_MARKER, DELETE_MARKER)
---   - Non-blocking Post-Recording Retake (STOP_REC_RETAKE with saved record start cursor)
 --   - Track Rename, OS-Independent Exact RGB Track Color Sync ("tc") & Bulletproof COLOR/RANDOM/DEFAULT
 --   - FX Chain List / Add / Bypass / Remove with Sanitized Installed Plugin Scanner (zero file paths)
 --   - Track Automation Modes (Trim/Read, Read, Touch, Write, Latch, Latch Preview) + Global Override
@@ -18,14 +20,14 @@
 --   - Arrangement Timeline Data (Tracks, Media Item Clips, High-Res Waveforms, MIDI Notes, Loop Range) & Loop Control
 --   - Live FX Parameter Inspection, Real-Time Editing, Preset Navigation
 --   - Calibrated ReaEQ v7 Engine (preserved intact) + Universal Third-Party Parametric EQ Engine
---   - Explicit cmd_result JSON reporting (zero silent failures) & version telemetry ("v":"2.10")
+--   - Explicit cmd_result JSON reporting (zero silent failures) & version telemetry ("v":"2.11")
 --
 -- Installation / Upgrade:
 --   1. Save this file to your REAPER Scripts folder (replacing any older ReaMix_Bridge.lua).
 --   2. In REAPER, open Actions > Show action list... > New action... > Load ReaScript...
 --   3. Run "Script: ReaMix_Bridge.lua" (if updating, stop and restart the running instance).
 
-local BRIDGE_VERSION = "2.10"
+local BRIDGE_VERSION = "2.11"
 local SECTION = "ReaMix"
 local CMD_KEY = "cmd"
 local STATE_KEY = "state"
@@ -61,9 +63,11 @@ local RTA_WATCHDOG_TIMEOUT_SEC = 4.0
 local MAX_TIMELINE_ITEMS = 250
 local MAX_TIMELINE_PEAKS_CACHE = 120
 
--- Recording start cursor memory for seamless 1-tap Delete & Retake
+-- Recording start cursor memory, take stacking counter & safe 120ms deferred restart queue
 local was_recording = false
 local last_rec_start_pos = 0.0
+local session_take_num = 1
+local pending_restart_action = nil -- { execute_at = sec, target_pos = sec, kind = "new_take"|"retake" }
 
 -- Temporary RTA audio tap lifecycle state (max 1 instance across entire project)
 local rta_state = {
@@ -2582,6 +2586,13 @@ local function publish_markers(seq_tag)
   reaper.SetExtState(SECTION, MARKERS_KEY, payload, false)
 end
 
+local function detect_record_mode()
+  if not reaper.GetToggleCommandState then return 0 end
+  if reaper.GetToggleCommandState(40076) == 1 then return 1 end -- Time-Selection Auto-Punch
+  if reaper.GetToggleCommandState(40253) == 1 then return 2 end -- Auto-Punch Selected Items
+  return 0 -- Normal (40252)
+end
+
 local function publish_state()
   local bpm = reaper.Master_GetTempo()
   local cursor_pos = reaper.GetCursorPosition()
@@ -2603,14 +2614,24 @@ local function publish_state()
   end
   local gao = reaper.GetGlobalAutomationOverride and math.floor(reaper.GetGlobalAutomationOverride() or -1) or -1
 
+  -- Live Recording Booth / Deck state telemetry
+  local met_on = (reaper.GetToggleCommandState and reaper.GetToggleCommandState(40364) == 1) and true or false
+  local pre_on = (reaper.GetToggleCommandState and reaper.GetToggleCommandState(41819) == 1) and true or false
+  local rec_mode = detect_record_mode()
+  local take_num = math.max(1, math.floor(session_take_num or 1))
+
   local hb = now_ms()
   local payload = string.format(
-    "{\"status\":\"online\",\"v\":%s,\"bpm\":%.2f,\"ts_num\":%d,\"ts_den\":%d,\"gao\":%d,\"am\":[%s],\"tc\":[%s],\"hb\":%d}",
+    "{\"status\":\"online\",\"v\":%s,\"bpm\":%.2f,\"ts_num\":%d,\"ts_den\":%d,\"gao\":%d,\"met\":%s,\"pre\":%s,\"rm\":%d,\"tk\":%d,\"am\":[%s],\"tc\":[%s],\"hb\":%d}",
     json_str(BRIDGE_VERSION),
     bpm,
     math.floor(ts_num),
     math.floor(ts_den),
     gao,
+    met_on and "true" or "false",
+    pre_on and "true" or "false",
+    rec_mode,
+    take_num,
     table.concat(auto_modes, ","),
     table.concat(track_colors, ","),
     hb
@@ -3445,7 +3466,9 @@ local function execute_command(raw_cmd)
     ADD_REGION = true,
     EDIT_MARKER = true,
     DELETE_MARKER = true,
-    STOP_REC_RETAKE = true
+    STOP_REC_RETAKE = true,
+    STOP_REC_NEW_TAKE = true,
+    RUN_ACTION = true
   }
 
   local seq = ""
@@ -3647,15 +3670,59 @@ local function execute_command(raw_cmd)
     return
   end
 
-  -- === Non-Blocking Recording Retake ===
+  -- === Non-Blocking Recording Take Stacking & Deferred Restart ===
+
+  if action == "STOP_REC_NEW_TAKE" then
+    local target_pos = math.max(0.0, last_rec_start_pos or (reaper.GetCursorPosition() or 0.0))
+    reaper.Main_OnCommand(40667, 0) -- Stop & Save All Recorded Media (zero PC popup)
+    session_take_num = math.max(1, math.floor(session_take_num or 1)) + 1
+    pending_restart_action = {
+      execute_at = reaper.time_precise() + 0.12,
+      target_pos = target_pos,
+      kind = "new_take"
+    }
+    publish_state()
+    publish_cmd_result(seq, true, "", string.format("\"takeNum\":%d", session_take_num))
+    return
+  end
 
   if action == "STOP_REC_RETAKE" then
+    local target_pos = math.max(0.0, last_rec_start_pos or (reaper.GetCursorPosition() or 0.0))
     reaper.Main_OnCommand(40668, 0) -- Stop & Delete All Recorded Media (zero PC popup)
-    local target_pos = math.max(0.0, last_rec_start_pos or 0.0)
-    reaper.SetEditCurPos(target_pos, true, false)
-    reaper.Main_OnCommand(1013, 0)  -- Record immediately from saved start position
-    was_recording = true
-    publish_cmd_result(seq, true, "")
+    pending_restart_action = {
+      execute_at = reaper.time_precise() + 0.12,
+      target_pos = target_pos,
+      kind = "retake"
+    }
+    publish_state()
+    publish_cmd_result(seq, true, "", string.format("\"takeNum\":%d", math.max(1, math.floor(session_take_num or 1))))
+    return
+  end
+
+  -- === Universal Custom REAPER Action Runner (Numeric IDs & Named SWS/Script Commands) ===
+
+  if action == "RUN_ACTION" then
+    local raw_id = tostring(parts[arg_offset] or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if raw_id == "" then
+      publish_cmd_result(seq, false, "Unknown REAPER Action ID")
+      return
+    end
+    local cmd_id = tonumber(raw_id)
+    if cmd_id ~= nil then
+      cmd_id = math.floor(cmd_id)
+    elseif reaper.NamedCommandLookup then
+      cmd_id = reaper.NamedCommandLookup(raw_id) or 0
+    else
+      cmd_id = 0
+    end
+    if cmd_id == nil or cmd_id == 0 then
+      publish_cmd_result(seq, false, "Unknown REAPER Action ID")
+      return
+    end
+    reaper.Main_OnCommand(cmd_id, 0)
+    local tog = (reaper.GetToggleCommandState and reaper.GetToggleCommandState(cmd_id)) or -1
+    publish_state()
+    publish_cmd_result(seq, true, "", string.format("\"cmd\":%d,\"toggle\":%d", cmd_id, math.floor(tog)))
     return
   end
 
@@ -4483,14 +4550,42 @@ local function loop()
     return
   end
 
-  -- Track recording start cursor for seamless 1-tap Delete & Retake
+  local now = reaper.time_precise()
+
+  -- Safe deferred restart queue (+120ms after 40667/40668 so REAPER closes WAV files cleanly before rolling next take)
+  if pending_restart_action ~= nil and now >= pending_restart_action.execute_at then
+    local job = pending_restart_action
+    pending_restart_action = nil
+    local target_pos = math.max(0.0, job.target_pos or 0.0)
+    reaper.SetEditCurPos(target_pos, true, false)
+    reaper.Main_OnCommand(1013, 0) -- Transport: Record
+    was_recording = true
+    pcall(publish_state)
+  end
+
+  -- Track recording start cursor & active session take number
   local ps = reaper.GetPlayState() or 0
   local is_rec_now = (ps & 4) ~= 0
+  local cur_edit_pos = reaper.GetCursorPosition() or 0.0
   if is_rec_now and not was_recording then
-    last_rec_start_pos = reaper.GetCursorPosition() or 0.0
+    if pending_restart_action == nil then
+      local play_pos = ((ps & 1) ~= 0 and reaper.GetPlayPosition) and (reaper.GetPlayPosition() or cur_edit_pos) or cur_edit_pos
+      local start_pos = math.max(0.0, (math.abs(play_pos - cur_edit_pos) > 0.25) and play_pos or cur_edit_pos)
+      if math.abs(start_pos - last_rec_start_pos) > 0.25 then
+        session_take_num = 1
+      end
+      last_rec_start_pos = start_pos
+    end
     was_recording = true
   elseif not is_rec_now and was_recording then
     was_recording = false
+    if pending_restart_action == nil then
+      session_take_num = 1
+    end
+  elseif not is_rec_now and pending_restart_action == nil and session_take_num > 1 then
+    if math.abs(cur_edit_pos - last_rec_start_pos) > 0.25 then
+      session_take_num = 1
+    end
   end
 
   local raw_cmd = reaper.GetExtState(SECTION, CMD_KEY)
@@ -4499,7 +4594,7 @@ local function loop()
     pcall(execute_command, raw_cmd)
   end
 
-  local now = reaper.time_precise()
+  now = reaper.time_precise()
   if (now - last_state_publish) >= STATE_INTERVAL_SEC then
     last_state_publish = now
     pcall(publish_state)

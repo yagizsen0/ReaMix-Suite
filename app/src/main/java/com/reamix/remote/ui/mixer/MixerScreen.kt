@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,12 +22,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SettingsEthernet
@@ -57,6 +60,7 @@ import com.reamix.remote.data.model.ConnectionStatus
 import com.reamix.remote.data.model.PlayState
 import com.reamix.remote.data.model.ReaperTrack
 import com.reamix.remote.ui.components.TransportBar
+import com.reamix.remote.ui.deck.DeckScreen
 import com.reamix.remote.ui.fx.PluginEditorSheet
 import com.reamix.remote.ui.theme.ImmersiveWindowEffect
 import com.reamix.remote.ui.theme.RackHexScrew
@@ -142,8 +146,10 @@ fun MixerScreen(
                 LiveRecordingQuickBar(
                     isPaused = uiState.transport.playState == PlayState.RECORD_PAUSED,
                     elapsedSeconds = uiState.recordingElapsedSeconds,
+                    takeNumber = uiState.activeTakeNumber,
                     armedTrackCount = armedTrackCount,
                     onSave = { viewModel.saveRecordingTake(showUndoSnackbar = false) },
+                    onSaveAndNewTake = viewModel::saveAndNewTake,
                     onRequestDiscard = { showQuickDiscardConfirm = true },
                     onRetake = viewModel::retakeRecording
                 )
@@ -173,7 +179,7 @@ fun MixerScreen(
                 }
             }
 
-            // Main Workspace: Mixer Console OR Interactive Timeline
+            // Main Workspace: Mixer Console, Interactive Timeline, OR Studio Deck
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -185,6 +191,48 @@ fun MixerScreen(
                         endpoint = uiState.activeProfile.displayEndpoint,
                         statusMessage = uiState.connectionMessage,
                         onConfigureConnection = viewModel::openConnectionScreen
+                    )
+                } else if (uiState.workspaceMode == WorkspaceMode.DECK) {
+                    DeckScreen(
+                        uiState = uiState,
+                        onSelectPage = viewModel::setDeckPage,
+                        onSelectFocusedTrack = viewModel::setDeckFocusedTrack,
+                        onToggleWakeLock = viewModel::toggleDeckWakeLock,
+                        onToggleTrackRecArm = viewModel::toggleTrackRecArm,
+                        onSetTrackRecMonitor = viewModel::setTrackRecMonitor,
+                        onOpenTrackInputPicker = viewModel::openTrackInputPicker,
+                        onOpenTrackInspector = viewModel::openChannelDetail,
+                        onVolumeDragStart = viewModel::onVolumeDragStart,
+                        onVolumeChange = viewModel::onVolumeChange,
+                        onVolumeDragEnd = viewModel::onVolumeDragEnd,
+                        onVolumeResetUnity = { idx ->
+                            viewModel.setTrackVolumeImmediate(idx, AudioMath.ZERO_DB_LINEAR)
+                        },
+                        onRecord = viewModel::record,
+                        onStop = viewModel::stop,
+                        onPlayStopToggle = viewModel::playStopToggle,
+                        onSaveRecordingTake = { viewModel.saveRecordingTake(showUndoSnackbar = true) },
+                        onSaveAndNewTake = viewModel::saveAndNewTake,
+                        onRetakeRecording = viewModel::retakeRecording,
+                        onToggleRepeat = viewModel::toggleRepeat,
+                        onToggleMetronome = viewModel::toggleMetronome,
+                        onTogglePreRoll = viewModel::togglePreRollRecording,
+                        onCycleRecordMode = viewModel::cycleRecordMode,
+                        onPrevMarker = viewModel::previousMarker,
+                        onAddMarkerHere = viewModel::addMarkerAtPlayhead,
+                        onNextMarker = viewModel::nextMarker,
+                        onUndo = viewModel::undo,
+                        onRedo = viewModel::redo,
+                        onGoToStart = viewModel::goToStart,
+                        onTapTempo = viewModel::tapTempo,
+                        onOpenTempoSheet = viewModel::openTempoSheet,
+                        onOpenAddTrack = viewModel::openAddTrackDialog,
+                        onOpenMarkersSheet = viewModel::openMarkersSheet,
+                        onOpenGlobalAutomation = viewModel::openGlobalAutomationSheet,
+                        onCycleRecStopBehavior = viewModel::cycleRecordingStopBehavior,
+                        onRunReaperAction = viewModel::runReaperAction,
+                        onSaveCustomPad = viewModel::saveCustomDeckPad,
+                        onResetCustomPads = viewModel::resetCustomDeckPads
                     )
                 } else if (uiState.workspaceMode == WorkspaceMode.TIMELINE) {
                     TimelineScreen(
@@ -535,8 +583,10 @@ fun MixerScreen(
     if (uiState.showRecordingReviewDialog) {
         RecordingReviewDialog(
             elapsedSeconds = uiState.recordingElapsedSeconds,
+            takeNumber = uiState.activeTakeNumber,
             armedTrackCount = armedTrackCount,
             onSaveTake = { viewModel.saveRecordingTake(showUndoSnackbar = false) },
+            onSaveAndNewTake = viewModel::saveAndNewTake,
             onDeleteTake = viewModel::discardRecordingTake,
             onRetake = viewModel::retakeRecording,
             onResumeRecording = viewModel::resumeRecording,
@@ -912,8 +962,10 @@ private fun EmptyConsoleState(
 private fun LiveRecordingQuickBar(
     isPaused: Boolean,
     elapsedSeconds: Double,
+    takeNumber: Int,
     armedTrackCount: Int,
     onSave: () -> Unit,
+    onSaveAndNewTake: () -> Unit,
     onRequestDiscard: () -> Unit,
     onRetake: () -> Unit
 ) {
@@ -923,9 +975,10 @@ private fun LiveRecordingQuickBar(
             .fillMaxWidth()
             .background(Color(0xFF1F0E12))
             .border(1.dp, tallyColor.copy(alpha = 0.85f))
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Icon(
             imageVector = Icons.Default.FiberManualRecord,
@@ -940,7 +993,14 @@ private fun LiveRecordingQuickBar(
                 "REC ${AudioMath.formatTransportTime(elapsedSeconds)}"
             },
             color = tallyColor,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold
+        )
+        Text(
+            text = "• TAKE #$takeNumber",
+            color = StudioColors.SelectedAccent,
+            fontSize = 10.5.sp,
             fontFamily = FontFamily.Monospace,
             fontWeight = FontWeight.ExtraBold
         )
@@ -948,12 +1008,12 @@ private fun LiveRecordingQuickBar(
             Text(
                 text = "• $armedTrackCount ARM",
                 color = StudioColors.TextSecondary,
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold
             )
         }
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.width(6.dp))
 
         RecActionChip(
             label = "SAVE",
@@ -962,16 +1022,22 @@ private fun LiveRecordingQuickBar(
             onClick = onSave
         )
         RecActionChip(
-            label = "DISCARD",
-            accent = StudioColors.MuteActive,
-            icon = Icons.Default.Delete,
-            onClick = onRequestDiscard
+            label = "NEW TAKE",
+            accent = StudioColors.SelectedAccent,
+            icon = Icons.Default.Layers,
+            onClick = onSaveAndNewTake
         )
         RecActionChip(
             label = "RETAKE",
             accent = StudioColors.PhosphorAmber,
             icon = Icons.Default.Replay,
             onClick = onRetake
+        )
+        RecActionChip(
+            label = "DISCARD",
+            accent = StudioColors.MuteActive,
+            icon = Icons.Default.Delete,
+            onClick = onRequestDiscard
         )
     }
 }
@@ -1012,8 +1078,10 @@ private fun RecActionChip(
 @Composable
 private fun RecordingReviewDialog(
     elapsedSeconds: Double,
+    takeNumber: Int,
     armedTrackCount: Int,
     onSaveTake: () -> Unit,
+    onSaveAndNewTake: () -> Unit,
     onDeleteTake: () -> Unit,
     onRetake: () -> Unit,
     onResumeRecording: () -> Unit,
@@ -1044,9 +1112,9 @@ private fun RecordingReviewDialog(
         },
         text = {
             ImmersiveWindowEffect()
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(
-                    text = "Duration: ${AudioMath.formatTransportTime(elapsedSeconds)}  •  Armed Tracks: $armedTrackCount",
+                    text = "Take #$takeNumber  •  ${AudioMath.formatTransportTime(elapsedSeconds)}  •  Armed: $armedTrackCount",
                     color = StudioColors.PhosphorAmber,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
@@ -1075,19 +1143,19 @@ private fun RecordingReviewDialog(
                 }
 
                 Button(
-                    onClick = onDeleteTake,
+                    onClick = onSaveAndNewTake,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = StudioColors.MuteActive,
-                        contentColor = Color.White
+                        containerColor = StudioColors.SelectedAccent,
+                        contentColor = Color(0xFF041822)
                     ),
                     shape = RoundedCornerShape(7.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(42.dp)
                 ) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("DELETE TAKE", fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                    Text("SAVE & NEW TAKE (#${takeNumber + 1})", fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
                 }
 
                 Button(
@@ -1104,6 +1172,22 @@ private fun RecordingReviewDialog(
                     Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("DELETE & RETAKE", fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                }
+
+                Button(
+                    onClick = onDeleteTake,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StudioColors.MuteActive,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(7.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("DELETE TAKE", fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
                 }
 
                 OutlinedButton(

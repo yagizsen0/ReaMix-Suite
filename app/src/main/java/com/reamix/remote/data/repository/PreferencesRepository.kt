@@ -13,6 +13,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.reamix.remote.data.model.AppSettings
 import com.reamix.remote.data.model.ConnectionMode
 import com.reamix.remote.data.model.ConnectionProfile
+import com.reamix.remote.data.model.CustomDeckPad
+import com.reamix.remote.data.model.CustomDeckPadCodec
 import com.reamix.remote.data.model.InstalledFxItem
 import com.reamix.remote.data.model.PluginNameSanitizer
 import com.reamix.remote.data.model.RecordingStopBehavior
@@ -56,6 +58,7 @@ class PreferencesRepository(private val context: Context) {
         val FAVORITE_PLUGINS_JSON = stringPreferencesKey("favorite_plugins_json")
         val RECENT_PLUGINS_JSON = stringPreferencesKey("recent_plugins_json")
         val PINNED_FX_PARAMS_JSON = stringPreferencesKey("pinned_fx_params_json")
+        val CUSTOM_DECK_PADS_JSON = stringPreferencesKey("custom_deck_pads_json")
     }
 
     private val safePrefs: Flow<Preferences> = context.dataStore.data
@@ -88,6 +91,10 @@ class PreferencesRepository(private val context: Context) {
 
     val pinnedFxParamsFlow: Flow<Map<String, Set<Int>>> = safePrefs.map { prefs ->
         decodePinnedFxParams(prefs[Keys.PINNED_FX_PARAMS_JSON].orEmpty())
+    }
+
+    val customDeckPadsFlow: Flow<List<CustomDeckPad>> = safePrefs.map { prefs ->
+        CustomDeckPadCodec.decode(prefs[Keys.CUSTOM_DECK_PADS_JSON])
     }
 
     val settingsFlow: Flow<AppSettings> = safePrefs.map { prefs ->
@@ -222,6 +229,21 @@ class PreferencesRepository(private val context: Context) {
             }
             if (set.isEmpty()) map.remove(key)
             prefs[Keys.PINNED_FX_PARAMS_JSON] = encodePinnedFxParams(map)
+        }
+    }
+
+    suspend fun saveCustomDeckPad(pad: CustomDeckPad) {
+        if (pad.slotIndex !in 0 until CustomDeckPadCodec.CUSTOM_PAD_COUNT) return
+        context.dataStore.edit { prefs ->
+            val current = CustomDeckPadCodec.decode(prefs[Keys.CUSTOM_DECK_PADS_JSON]).toMutableList()
+            current[pad.slotIndex] = pad
+            prefs[Keys.CUSTOM_DECK_PADS_JSON] = CustomDeckPadCodec.encode(current)
+        }
+    }
+
+    suspend fun resetCustomDeckPads() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_DECK_PADS_JSON] = CustomDeckPadCodec.encode(CustomDeckPadCodec.defaultPads())
         }
     }
 
